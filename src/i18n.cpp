@@ -260,26 +260,6 @@ static const char *const STRINGS[STR_COUNT][LANG_COUNT] = {
         "The Wii U Eshop: download wordt gecontroleerd %u%%",
         "The Wii U Eshop: ダウンロードを確認中 %u%%"
     },
-    [STR_NOTE_STORE_UNPACK] = {
-        "The Wii U Eshop: descomprimiendo archivos %u%% (%u de %u)",
-        "The Wii U Eshop: unpacking files %u%% (%u of %u)",
-        "The Wii U Eshop : extraction des fichiers %u%% (%u sur %u)",
-        "The Wii U Eshop: Dateien werden entpackt %u%% (%u von %u)",
-        "The Wii U Eshop: estrazione file %u%% (%u di %u)",
-        "The Wii U Eshop: a extrair ficheiros %u%% (%u de %u)",
-        "The Wii U Eshop: bestanden uitpakken %u%% (%u van %u)",
-        "The Wii U Eshop: ファイルを展開中 %u%%（%u/%u）"
-    },
-    [STR_NOTE_STORE_UNPACK_ETA] = {
-        "The Wii U Eshop: descomprimiendo archivos %u%% (%u de %u), quedan unos %u min",
-        "The Wii U Eshop: unpacking files %u%% (%u of %u), about %u min left",
-        "The Wii U Eshop : extraction des fichiers %u%% (%u sur %u), encore %u min environ",
-        "The Wii U Eshop: Dateien werden entpackt %u%% (%u von %u), noch ca. %u Min.",
-        "The Wii U Eshop: estrazione file %u%% (%u di %u), mancano circa %u min",
-        "The Wii U Eshop: a extrair ficheiros %u%% (%u de %u), faltam cerca de %u min",
-        "The Wii U Eshop: bestanden uitpakken %u%% (%u van %u), nog circa %u min",
-        "The Wii U Eshop: ファイルを展開中 %u%%（%u/%u）、残り約%u分"
-    },
     [STR_NOTE_STORE_FINISH] = {
         "The Wii U Eshop: terminando la preparación de la tienda...",
         "The Wii U Eshop: finishing store setup...",
@@ -320,16 +300,6 @@ static const char *const STRINGS[STR_COUNT][LANG_COUNT] = {
         "The Wii U Eshop: voorbereiding gepauzeerd bij het controleren van de download (%u%%). Ga terug naar het Wii U-menu.",
         "The Wii U Eshop: ダウンロード確認中に準備を一時停止しました（%u%%）。Wii Uメニューに戻ってください。"
     },
-    [STR_NOTE_STORE_PAUSED_UNPACK] = {
-        "The Wii U Eshop: preparación en pausa al descomprimir archivos (%u%%). Vuelve al menú de Wii U.",
-        "The Wii U Eshop: setup paused while unpacking files (%u%%). Return to the Wii U Menu.",
-        "The Wii U Eshop : préparation en pause pendant l'extraction des fichiers (%u%%). Revenez au menu Wii U.",
-        "The Wii U Eshop: Einrichtung pausiert beim Entpacken der Dateien (%u%%). Kehren Sie ins Wii U-Menü zurück.",
-        "The Wii U Eshop: preparazione in pausa durante l'estrazione dei file (%u%%). Torna al menu Wii U.",
-        "The Wii U Eshop: preparação em pausa ao extrair ficheiros (%u%%). Volte ao menu da Wii U.",
-        "The Wii U Eshop: voorbereiding gepauzeerd bij het uitpakken van bestanden (%u%%). Ga terug naar het Wii U-menu.",
-        "The Wii U Eshop: ファイル展開中に準備を一時停止しました（%u%%）。Wii Uメニューに戻ってください。"
-    },
     [STR_NOTE_STORE_FAILED] = {
         "The Wii U Eshop: falló la preparación. Comprueba Internet y el espacio en la SD. Reintentando.",
         "The Wii U Eshop: setup failed. Check Internet and SD space. Retrying.",
@@ -339,6 +309,66 @@ static const char *const STRINGS[STR_COUNT][LANG_COUNT] = {
         "The Wii U Eshop: preparação falhou. Verifique a Internet e o espaço no SD. A tentar de novo.",
         "The Wii U Eshop: voorbereiding mislukt. Controleer internet en SD-ruimte. Opnieuw proberen.",
         "The Wii U Eshop: 準備に失敗しました。インターネットとSDの空き容量を確認してください。再試行します。"
+    },
+    [STR_NOTE_STORE_ART_START] = {
+        "The Wii U Eshop: tienda lista. Descargando arte adicional en segundo plano.",
+        "The Wii U Eshop: store ready. Getting extra artwork in the background.",
+        "The Wii U Eshop : magasin prêt. Téléchargement des illustrations supplémentaires en arrière-plan.",
+        "The Wii U Eshop: Shop bereit. Zusätzliche Bilder werden im Hintergrund geladen.",
+        "The Wii U Eshop: negozio pronto. Scaricamento delle immagini aggiuntive in background.",
+        "The Wii U Eshop: loja pronta. A transferir arte adicional em segundo plano.",
+        "The Wii U Eshop: winkel gereed. Extra afbeeldingen worden op de achtergrond gedownload.",
+        "The Wii U Eshop: ストア準備完了。追加の画像をバックグラウンドで取得中です。"
+    },
+    [STR_NOTE_STORE_ART_DOWNLOAD] = {
+        "The Wii U Eshop: descargando arte adicional %u%%",
+        "The Wii U Eshop: downloading extra artwork %u%%",
+        "The Wii U Eshop : téléchargement des illustrations supplémentaires %u%%",
+        "The Wii U Eshop: zusätzliche Bilder werden geladen %u%%",
+        "The Wii U Eshop: scaricamento immagini aggiuntive %u%%",
+        "The Wii U Eshop: a transferir arte adicional %u%%",
+        "The Wii U Eshop: extra afbeeldingen downloaden %u%%",
+        "The Wii U Eshop: 追加画像をダウンロード中 %u%%"
+    },
+    [STR_NOTE_STORE_ART_PROGRESS] = {
+        "The Wii U Eshop: arte adicional %u%%, quedan unos %u min",
+        "The Wii U Eshop: extra artwork %u%%, about %u min left",
+        "The Wii U Eshop : illustrations supplémentaires %u%%, encore %u min environ",
+        "The Wii U Eshop: zusätzliche Bilder %u%%, noch ca. %u Min.",
+        "The Wii U Eshop: immagini aggiuntive %u%%, mancano circa %u min",
+        "The Wii U Eshop: arte adicional %u%%, faltam cerca de %u min",
+        "The Wii U Eshop: extra afbeeldingen %u%%, nog circa %u min",
+        "The Wii U Eshop: 追加画像 %u%%、残り約%u分"
+    },
+    [STR_NOTE_STORE_ART_CHECK] = {
+        "The Wii U Eshop: comprobando arte adicional %u%%",
+        "The Wii U Eshop: checking extra artwork %u%%",
+        "The Wii U Eshop : vérification des illustrations supplémentaires %u%%",
+        "The Wii U Eshop: zusätzliche Bilder werden geprüft %u%%",
+        "The Wii U Eshop: controllo immagini aggiuntive %u%%",
+        "The Wii U Eshop: a verificar arte adicional %u%%",
+        "The Wii U Eshop: extra afbeeldingen controleren %u%%",
+        "The Wii U Eshop: 追加画像を確認中 %u%%"
+    },
+    [STR_NOTE_STORE_ART_READY] = {
+        "The Wii U Eshop: arte adicional listo",
+        "The Wii U Eshop: extra artwork ready",
+        "The Wii U Eshop : illustrations supplémentaires prêtes",
+        "The Wii U Eshop: zusätzliche Bilder bereit",
+        "The Wii U Eshop: immagini aggiuntive pronte",
+        "The Wii U Eshop: arte adicional pronta",
+        "The Wii U Eshop: extra afbeeldingen gereed",
+        "The Wii U Eshop: 追加画像の準備完了"
+    },
+    [STR_NOTE_STORE_ART_RETRY] = {
+        "The Wii U Eshop: falló el arte adicional. La tienda funciona. Reintentando.",
+        "The Wii U Eshop: extra artwork failed. The store works. Retrying.",
+        "The Wii U Eshop : échec des illustrations supplémentaires. Le magasin fonctionne. Nouvel essai.",
+        "The Wii U Eshop: zusätzliche Bilder fehlgeschlagen. Der Shop funktioniert. Neuer Versuch.",
+        "The Wii U Eshop: immagini aggiuntive non riuscite. Il negozio funziona. Riprovo.",
+        "The Wii U Eshop: arte adicional falhou. A loja funciona. A tentar de novo.",
+        "The Wii U Eshop: extra afbeeldingen mislukt. De winkel werkt. Opnieuw proberen.",
+        "The Wii U Eshop: 追加画像の取得に失敗しました。ストアは利用できます。再試行します。"
     },
     [STR_NOTE_PREPARE] = {
         "The Wii U Eshop: preparando la lista de juegos...",

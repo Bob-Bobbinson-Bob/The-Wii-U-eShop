@@ -20,9 +20,11 @@ release does not contain it.
 
 1. Copy only the built `wiiu-eshop.wps` to `sd:/wiiu/environments/aroma/plugins/` and restart the
    console. Do not copy `shop/ninja/store/` by hand.
-2. Stay on the Wii U Menu with the console online once: the plugin downloads the store pack
-   `store-pack/wiiu-eshop-store.pack` from the repository and extracts it to
-   `sd:/wiiu/wiiu-eshop/store/`. Then open the eShop.
+2. Stay on the Wii U Menu with the console online once: the plugin downloads two indexed packs
+   from the repository to `sd:/wiiu/wiiu-eshop/store-core.pack` (about 11 MB) and
+   `sd:/wiiu/wiiu-eshop/store-art.pack` (about 63 MB), checks them and serves files directly
+   from them without extracting. The eShop opens as soon as the core pack is ready; the artwork
+   pack downloads in the background and placeholders show until it is ready. Then open the eShop.
    The store, its page and its Wii U catalogue ship inside the plugin, so there is nothing to run
    on a PC and no server to connect to.
 3. Pick a title, press **Download**, choose NAND or USB, and watch the real progress. Cancel is
@@ -44,17 +46,19 @@ once, not fetched at runtime:
 python3 tools/build_nus_catalog.py --download   # data/nus_catalog_{usa,eur,jpn}.json
 python3 tools/build_nus_art.py                  # data/nus_art/*.jpg
 python3 tools/gen_web_assets.py                 # src/web_assets.cpp + shop/ninja/store/art/
-python3 tools/pack_store.py                     # store-pack/wiiu-eshop-store.pack + src/store_pack_data.h
+python3 tools/pack_store.py                     # core + artwork packs + src/store_pack_data.h
 tools/web_probe/check.sh                        # page bytes, catalogues and every icon
-python3 tools/pack_store.py --check             # release pack and header match the store files
+tools/pack_probe/check.sh                       # both packs, lookup, corruption and resume
+python3 tools/pack_store.py --check             # packs and header match the store files
 ```
 
 `tools/build_nus_art.py` gives every entry an `icon` (`/ninja/art/<title id>.jpg`) and
-`"icon_shape": "square"`. The plugin answers that path from the SD card
-(`sd:/wiiu/wiiu-eshop/store/art/`), so no artwork is fetched at runtime and none is compiled into
-the plugin. `tools/gen_web_assets.py` copies the icons from `data/nus_art/` to
-`shop/ninja/store/art/`, and `tools/pack_store.py` puts them in `store-pack/wiiu-eshop-store.pack`
-(the plugin downloads that store pack once on the Wii U Menu). They are not embedded
+`"icon_shape": "square"`. The plugin answers that path from the artwork pack on the SD card
+(`sd:/wiiu/wiiu-eshop/store-art.pack`, path `art/<title id>.jpg`), so no artwork is fetched at
+runtime and none is compiled into the plugin. `tools/gen_web_assets.py` copies the icons from
+`data/nus_art/` to `shop/ninja/store/art/`, and `tools/pack_store.py` puts them in
+`store-pack/wiiu-eshop-art.pack` (the plugin downloads that pack once on the Wii U Menu or in the
+background while the eShop is open). They are not embedded
 because the 8.8 MB icon blob made the loaded plugin about 12 MB, too large for Aroma's plugin
 memory ("Failed to load plugin"). `data/nus_art.json` records where each icon came from (the
 nus-info eShop icon URL or the IDBE fallback) and its size. The icons are Nintendo data and are not

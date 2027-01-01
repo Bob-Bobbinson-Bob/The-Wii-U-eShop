@@ -4,6 +4,8 @@
 #include "news_watch.h"
 #include "assets.h"
 #include "store_pack.h"
+#include "store_pack_data.h"
+#include "store_pack_format.h"
 #include "https.h"
 #include "sdfs.h"
 #include "sha256.h"
@@ -118,11 +120,10 @@ static void reply_json(int c, const char *json) { reply(c, 200, "application/jso
 // backend).
 //
 // The other store front-end files (page, controllers, styles, images, XML messages,
-// metadata) and the catalogue icons (art/) are read from
-// sd:/wiiu/wiiu-eshop/store/, filled on first run from the repository store pack (or
-// shop/ninja/store/ in the project): they are not embedded. The plugin's loaded data
-// stays small, so Aroma's plugin memory is not exhausted (a 12 MB plugin is refused
-// with "Failed to load plugin").
+// metadata) and all artwork are read directly from two indexed pack files on the SD
+// card (sd:/wiiu/wiiu-eshop/store-core.pack and store-art.pack) downloaded by
+// store_pack.cpp: nothing is extracted, so the plugin's loaded data stays small and
+// Aroma's plugin memory is not exhausted.
 // ---------------------------------------------------------------------------
 static uint8_t s_webBuf[WEB_BUF_SIZE] __attribute__((aligned(0x40)));   // WEB_BUF_SIZE: web_assets.h
 static OSMutex s_webMutex;   // one static inflate buffer, shared by the workers
@@ -171,10 +172,25 @@ static bool web_send(int c, const WebAsset *a, bool cache) {
 
 static bool qparam(const char *query, const char *key, char *out, int outSize);
 
-// Store files on the SD card: one FSA session (sdfs.h) for the worker threads. Inside
-// the eShop the wut "fs:/" devoptab does not work, so every read goes through FSA.
+// Store packs on the SD card: one FSA session (sdfs.h) for the worker threads and the
+// artwork downloader. Inside the eShop the wut "fs:/" devoptab does not work, so every
+// read/write goes through FSA under s_storeMutex. A validated pack keeps only its hash
+// table in RAM (core 2 KB, artwork 32 KB); every asset lookup reads one index record and
+// every response streams from the pack in session-buffer chunks.
 static SdSession s_storeSd;
 static OSMutex s_storeMutex;
+static bool s_storeOpen = false; // s_storeSd is mounted (only touched under s_storeMutex)
+static uint8_t s_coreHash[STORE_CORE_HASH_BUCKETS * 2u] __attribute__((aligned(4)));
+static uint8_t s_artHash[STORE_ART_HASH_BUCKETS * 2u] __attribute__((aligned(4)));
+static uint8_t s_coreChunkOk[8], s_artChunkOk[8]; // 1 bit per verified 1 MiB payload chunk
+static_assert((STORE_CORE_SIZE + STORE_PACK_CHUNK_SIZE - 1) / STORE_PACK_CHUNK_SIZE <= 64, "core chunk bitmap");
+static_assert((STORE_ART_SIZE + STORE_PACK_CHUNK_SIZE - 1) / STORE_PACK_CHUNK_SIZE <= 64, "art chunk bitmap");
+static StorePackHeader s_coreHdr, s_artHdr;
+static int s_coreState = 0; // 0 = not checked, 1 = validated, -1 = unusable (under s_storeMutex)
+static int s_artState = 0;
+static uint8_t s_phIcon[2048], s_phMovie[2048]; // placeholders copied from the core pack
+static uint32_t s_phIconLen = 0, s_phMovieLen = 0;
+static volatile uint32_t s_lastWebReqMs = 0; // last store HTTP request, ms (download throttling)
 
 static const char *web_mime(const char *path) {
     const char *dot = strrchr(path, '.');
@@ -191,46 +207,165 @@ static const char *web_mime(const char *path) {
     return "application/octet-stream";
 }
 
-// Only plain relative paths below /ninja/store/: letters, digits, '.', '_', '-', '/';
-// no empty or hidden segment (so "." and ".." are refused too), max 120 chars.
-static bool store_rel_ok(const char *rel) {
-    size_t n = strlen(rel);
-    if (n == 0 || n > 120 || rel[0] == '/') return false;
-    for (size_t i = 0; i < n; i++) {
-        char ch = rel[i];
-        bool plain = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-                     ch == '.' || ch == '_' || ch == '-' || ch == '/';
-        if (!plain) return false;
-        if (ch == '/' && (i + 1 == n || rel[i + 1] == '/' || rel[i + 1] == '.')) return false;
-    }
-    return rel[0] != '.';
+struct PackSrvInfo {
+    const char *name;
+    const char *markerRel;
+    const char *packRel;
+    const char *sha;
+    uint32_t size, files, buckets;
+    uint8_t *hash;
+    uint8_t *chunkBits;
+    uint32_t chunkBitsCap;
+    StorePackHeader *hdr;
+    int *state;
+};
+
+static PackSrvInfo pack_srv(int which) {
+    if (which == 0)
+        return {"core", STORE_CORE_MARKER_REL, STORE_CORE_PACK_REL, STORE_CORE_SHA256, (uint32_t) STORE_CORE_SIZE,
+                STORE_CORE_FILES, STORE_CORE_HASH_BUCKETS, s_coreHash, s_coreChunkOk, sizeof(s_coreChunkOk),
+                &s_coreHdr, &s_coreState};
+    return {"art", STORE_ART_MARKER_REL, STORE_ART_PACK_REL, STORE_ART_SHA256, (uint32_t) STORE_ART_SIZE,
+            STORE_ART_FILES, STORE_ART_HASH_BUCKETS, s_artHash, s_artChunkOk, sizeof(s_artChunkOk), &s_artHdr,
+            &s_artState};
 }
 
-// Streams one file from sd:/<sdRel> through our own FSA session in chunks of the session
-// buffer (sdfs.h), so files bigger than the shared inflate buffer (meta/index.json is 571 KB)
-// work too. One request at a time: the workers share s_storeSd under s_storeMutex.
-static bool web_send_sd_file(int c, const char *sdRel, const char *mime, const char *cacheControl,
-                             const char *missingPage) {
-    OSLockMutex(&s_storeMutex);
+struct PackReadCtx {
+    FSFileHandle h;
+};
+
+// All pack reads run with s_storeMutex held (sd_read_at uses the shared session buffer).
+static bool pack_read_at(void *ctx, uint32_t off, void *out, uint32_t len) {
+    PackReadCtx *rc = (PackReadCtx *) ctx;
+    return sd_read_at(s_storeSd, rc->h, off, out, (int) len) == (int) len;
+}
+
+static bool store_sd_ensure_locked() {
+    if (s_storeOpen) return true;
+    if (!sd_begin(s_storeSd)) return false;
+    s_storeOpen = true;
+    return true;
+}
+
+static bool pack_marker_ok_locked(const PackSrvInfo &p) {
+    if (!store_sd_ensure_locked()) return false;
+    char m[96];
+    int n = sd_read_small(s_storeSd, p.markerRel, m, sizeof(m));
+    if (n <= 0) return false;
+    char *nl = strpbrk(m, "\r\n");
+    if (nl) *nl = '\0';
+    if (strcmp(m, p.sha) != 0) return false;
+    uint32_t sz = 0;
+    return sd_exists(s_storeSd, p.packRel, &sz) && sz == p.size;
+}
+
+// A pack that fails validation or a data-chunk check is never served again in this eShop
+// instance. Its ready marker is removed and the shared flag is cleared so the Menu verifies the
+// pack again when the eShop closes and downloads it again if needed.
+static void pack_invalidate_locked(PackSrvInfo &p) {
+    *p.state = -1;
+    if (store_sd_ensure_locked()) sd_remove(s_storeSd, p.markerRel);
+    if (strcmp(p.name, "core") == 0) store_pack_eshop_core_bad();
+    else store_pack_eshop_art_bad();
+    diag("store-pack: %s pack is damaged; removed its ready marker for repair", p.name);
+}
+
+// Opens and validates a pack once, then keeps its hash table in RAM for lookups.
+static bool pack_srv_ready_locked(int which) {
+    PackSrvInfo p = pack_srv(which);
+    if (*p.state == 1) return true;
+    if (*p.state < 0) return false;
+    if (!store_sd_ensure_locked() || !pack_marker_ok_locked(p)) {
+        pack_invalidate_locked(p);
+        return false;
+    }
     FSFileHandle fh = 0;
-    uint32_t size = 0;
-    bool ok = sd_begin(s_storeSd) && sd_open_read(s_storeSd, sdRel, &fh, &size) && size > 0;
+    uint32_t fsz = 0;
+    if (!sd_open_read(s_storeSd, p.packRel, &fh, &fsz) || fsz != p.size) {
+        pack_invalidate_locked(p);
+        return false;
+    }
+    uint8_t raw[STORE_PACK_HEADER_SIZE];
+    bool ok = sd_read_at(s_storeSd, fh, 0, raw, sizeof(raw)) == (int) sizeof(raw);
+    StorePackHeader h;
+    ok = ok && store_pack_header_parse(raw, &h) && store_pack_header_matches(&h, p.size, p.files, p.buckets);
+    if (ok) {
+        PackReadCtx rc{fh};
+        ok = store_pack_validate(pack_read_at, &rc, &h, p.hash, p.buckets * 2u);
+        if (ok) *p.hdr = h;
+    }
+    sd_close(s_storeSd, fh);
     if (!ok) {
-        sd_end(s_storeSd);
+        pack_invalidate_locked(p);
+        return false;
+    }
+    memset(p.chunkBits, 0, p.chunkBitsCap);
+    *p.state = 1;
+    diag("store-pack: serving %s pack (%u files)", p.name, (unsigned) p.files);
+    return true;
+}
+
+// Verifies the 1 MiB manifest chunk that holds an asset byte, once per eShop instance. Only the
+// chunks actually served are hashed, so normally a page load hashes at most a few megabytes.
+static bool pack_chunk_ok_locked(PackSrvInfo &p, FSFileHandle fh, uint32_t chunk) {
+    if (!p.hdr || chunk >= p.hdr->chunkCount) return false;
+    uint32_t byte = chunk >> 3, bit = 1u << (chunk & 7u);
+    if (byte < p.chunkBitsCap && (p.chunkBits[byte] & bit)) return true;
+    PackReadCtx rc{fh};
+    if (!store_pack_check_chunk(pack_read_at, &rc, p.hdr, chunk)) return false;
+    if (byte < p.chunkBitsCap) p.chunkBits[byte] |= (uint8_t) bit;
+    return true;
+}
+
+static bool pack_asset_chunks_ok_locked(PackSrvInfo &p, FSFileHandle fh, uint32_t off, uint32_t size) {
+    if (size == 0) return true;
+    if (!p.hdr || off < p.hdr->indexOffset || (uint64_t) off + size > p.hdr->totalSize) return false;
+    uint32_t first = (uint32_t) ((off - p.hdr->indexOffset) / p.hdr->chunkSize);
+    uint32_t last  = (uint32_t) (((uint64_t) off + size - 1u - p.hdr->indexOffset) / p.hdr->chunkSize);
+    for (uint32_t ch = first; ch <= last; ch++)
+        if (!pack_chunk_ok_locked(p, fh, ch)) return false;
+    return true;
+}
+
+static bool store_core_ready() {
+    if (!store_pack_ready()) return false;
+    OSLockMutex(&s_storeMutex);
+    bool ok = pack_srv_ready_locked(0);
+    OSUnlockMutex(&s_storeMutex);
+    return ok;
+}
+
+// Streams one asset from a pack: one hash lookup (one index record read), then the data in
+// session-buffer chunks. Returns true when it sent a response; false leaves the connection
+// untouched so the caller can send a placeholder or 404.
+static bool web_send_pack_file(int c, int which, const char *rel, const char *mime, const char *cacheControl) {
+    OSLockMutex(&s_storeMutex);
+    if (!pack_srv_ready_locked(which) || !store_sd_ensure_locked()) {
         OSUnlockMutex(&s_storeMutex);
-        if (missingPage) {
-            static bool logged = false;
-            if (!logged) { logged = true; diag("store: %s is missing on the SD card", sdRel); }
-            static const char msg[] =
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>The Wii U Eshop</title></head>"
-                "<body style=\"margin:0;padding:48px;background:#f5f5f5;color:#333;font-family:sans-serif\">"
-                "<h2 style=\"margin:0 0 16px\">Store files are not ready</h2>"
-                "<p>Connect the console to the Internet. Close the eShop and wait on the Wii U Menu while "
-                "the store files download. Then open the eShop again.</p></body></html>";
-            reply(c, 200, "text/html; charset=utf-8", msg, (int) (sizeof(msg) - 1));
-        } else {
-            reply(c, 404, "text/plain", "not found", 9);
-        }
+        return false;
+    }
+    PackSrvInfo p = pack_srv(which);
+    FSFileHandle fh = 0;
+    uint32_t fsz = 0;
+    if (!sd_open_read(s_storeSd, p.packRel, &fh, &fsz) || fsz != p.size) {
+        OSUnlockMutex(&s_storeMutex);
+        return false;
+    }
+    PackReadCtx rc{fh};
+    uint32_t off = 0, size = 0;
+    int lr = store_pack_lookup(pack_read_at, &rc, p.hdr, p.hash, rel, &off, &size);
+    if (lr != 1 || (uint64_t) off + size > p.size) {
+        bool corrupt = lr < 0 || (lr == 1 && (uint64_t) off + size > p.size);
+        sd_close(s_storeSd, fh);
+        if (corrupt) pack_invalidate_locked(p);
+        OSUnlockMutex(&s_storeMutex);
+        if (corrupt) diag("store-pack: corrupt index/lookup for %s in the %s pack", rel, p.name);
+        return false;
+    }
+    if (!pack_asset_chunks_ok_locked(p, fh, off, size)) {
+        sd_close(s_storeSd, fh);
+        pack_invalidate_locked(p);
+        OSUnlockMutex(&s_storeMutex);
         return false;
     }
     char h[360];
@@ -239,26 +374,79 @@ static bool web_send_sd_file(int c, const char *sdRel, const char *mime, const c
                       "Access-Control-Allow-Origin: *\r\nCache-Control: %s\r\nConnection: close\r\n\r\n",
                       mime, (unsigned long) size, cacheControl);
     bool sent = hn > 0 && send_all(c, h, hn);
-    uint32_t left = size;
-    while (sent && left > 0) {
-        int n = sd_read_seq(s_storeSd, fh, (int) left);
+    uint32_t done = 0;
+    while (sent && done < size) {
+        int n = sd_read_pos(s_storeSd, fh, off + done, (int) (size - done));
         if (n <= 0) break;
         sent = send_all(c, s_storeSd.buf, n);
-        left -= (uint32_t) n;
+        done += (uint32_t) n;
     }
     sd_close(s_storeSd, fh);
-    sd_end(s_storeSd);
     OSUnlockMutex(&s_storeMutex);
-    return sent && left == 0;
+    return true;
 }
 
-static void web_send_sd(int c, const char *path, bool cache) {
-    const char *rel = path + strlen("/ninja/store/");
-    if (!store_rel_ok(rel)) { reply(c, 404, "text/plain", "not found", 9); return; }
-    char sdRel[180];
-    snprintf(sdRel, sizeof(sdRel), "wiiu/wiiu-eshop/store/%s", rel);
-    bool entry = strcmp(path, "/ninja/store/index.html") == 0;
-    web_send_sd_file(c, sdRel, web_mime(rel), cache ? "public, max-age=86400" : "no-store", entry ? path : nullptr);
+static bool placeholder_load_locked(bool movie) {
+    if (movie ? s_phMovieLen > 0 : s_phIconLen > 0) return true;
+    if (!pack_srv_ready_locked(0) || !store_sd_ensure_locked()) return false;
+    PackSrvInfo p = pack_srv(0);
+    FSFileHandle fh = 0;
+    uint32_t fsz = 0;
+    if (!sd_open_read(s_storeSd, p.packRel, &fh, &fsz) || fsz != p.size) return false;
+    const char *rel = movie ? "image/placeholder/place_icon_movie.png" : "image/placeholder/place_icon_wii_u.png";
+    uint8_t *dst = movie ? s_phMovie : s_phIcon;
+    uint32_t cap = movie ? (uint32_t) sizeof(s_phMovie) : (uint32_t) sizeof(s_phIcon);
+    PackReadCtx rc{fh};
+    uint32_t off = 0, size = 0;
+    int lr = store_pack_lookup(pack_read_at, &rc, p.hdr, p.hash, rel, &off, &size);
+    bool ok = lr == 1 && size > 0 && size <= cap && pack_asset_chunks_ok_locked(p, fh, off, size) &&
+              sd_read_at(s_storeSd, fh, off, dst, (int) size) == (int) size;
+    if (lr < 0 || (lr == 1 && size > 0 && !ok)) {
+        sd_close(s_storeSd, fh);
+        pack_invalidate_locked(p);
+        return false;
+    }
+    sd_close(s_storeSd, fh);
+    if (ok) {
+        if (movie) s_phMovieLen = size;
+        else s_phIconLen = size;
+    }
+    return ok;
+}
+
+// Placeholder PNGs come from the core pack and are cached in RAM; no-store makes the browser
+// ask again after the artwork pack is ready, so the real image replaces the placeholder.
+static bool web_send_placeholder(int c, bool movie) {
+    OSLockMutex(&s_storeMutex);
+    bool ok = placeholder_load_locked(movie);
+    const uint8_t *body = movie ? s_phMovie : s_phIcon;
+    uint32_t len = movie ? s_phMovieLen : s_phIconLen;
+    bool sent = false;
+    if (ok && len > 0) {
+        char h[360];
+        int hn = snprintf(h, sizeof(h),
+                          "HTTP/1.0 200 OK\r\nContent-Type: image/png\r\nContent-Length: %lu\r\n"
+                          "Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\n"
+                          "X-WiiUEShop-Placeholder: 1\r\nConnection: close\r\n\r\n",
+                          (unsigned long) len);
+        sent = hn > 0 && send_all(c, h, hn);
+        if (sent) sent = send_all(c, body, (int) len);
+    }
+    OSUnlockMutex(&s_storeMutex);
+    if (!ok) reply(c, 404, "text/plain", "not found", 9);
+    return sent;
+}
+
+// Artwork: serve from the artwork pack as soon as it is ready; otherwise answer with the
+// built-in placeholder, so the page keeps its layout and download never breaks it.
+static void web_send_art(int c, const char *rel, bool movie) {
+    if (store_pack_art_ready() && web_send_pack_file(c, 1, rel, web_mime(rel), "public, max-age=86400")) return;
+    web_send_placeholder(c, movie);
+}
+
+static void web_send_core(int c, const char *rel, bool cache) {
+    const char *cc = cache ? "public, max-age=86400" : "no-store";
+    if (!web_send_pack_file(c, 0, rel, web_mime(rel), cc)) reply(c, 404, "text/plain", "not found", 9);
 }
 
 static int hexv(char ch);
@@ -277,10 +465,8 @@ static void store_pack_status_page(char *out, int cap) {
     uint32_t total = store_pack_total_bytes();
     uint32_t eta = store_pack_eta_seconds();
     uint32_t done = store_pack_phase_done();
-    uint32_t ptotal = store_pack_phase_total();
     uint32_t pc = store_pack_phase_percent();
     if (total == 0) total = 1;
-    if (ptotal == 0) ptotal = 1;
     if (pc > 100) pc = 100;
     char gotMb[24], totalMb[24], doneMb[24], prog[300];
     store_pack_mb(got, gotMb, sizeof(gotMb));
@@ -288,51 +474,41 @@ static void store_pack_status_page(char *out, int cap) {
     store_pack_mb(done, doneMb, sizeof(doneMb));
     if (phase == STORE_PACK_PHASE_CHECK) {
         if (pc >= 100) {
-            snprintf(prog, sizeof(prog), "Step 2 of 3: checking the downloaded file... 100%% (%s checked).", totalMb);
+            snprintf(prog, sizeof(prog), "Step 2 of 2: checking the core file... 100%% (%s checked).", totalMb);
         } else {
             snprintf(prog, sizeof(prog),
-                     "Step 2 of 3: checking the downloaded file is complete and correct... %u%% (%s of %s checked).",
+                     "Step 2 of 2: checking the core file is complete and correct... %u%% (%s of %s checked).",
                      (unsigned) pc, doneMb, totalMb);
-        }
-    } else if (phase == STORE_PACK_PHASE_UNPACK) {
-        if (eta > 0 && pc < 100) {
-            unsigned mins = (eta + 59) / 60;
-            snprintf(prog, sizeof(prog),
-                     "Step 3 of 3: unpacking the store files onto the SD card... %u%% (%u of %u files). About %u min left on the Wii U Menu.",
-                     (unsigned) pc, (unsigned) done, (unsigned) ptotal, mins);
-        } else {
-            snprintf(prog, sizeof(prog), "Step 3 of 3: unpacking the store files onto the SD card... %u%% (%u of %u files).",
-                     (unsigned) pc, (unsigned) done, (unsigned) ptotal);
         }
     } else if (phase == STORE_PACK_PHASE_FINISH) {
         if (failed) {
-            snprintf(prog, sizeof(prog),
-                     "All store files are unpacked. Saving the ready marker failed; the console will retry.");
+            snprintf(prog, sizeof(prog), "Saving the ready marker failed; the console will retry.");
         } else {
             snprintf(prog, sizeof(prog), "Finishing the store setup: saving the ready marker...");
         }
     } else if (phase == STORE_PACK_PHASE_READY) {
         snprintf(prog, sizeof(prog), "Store setup is ready.");
     } else if (got == 0) {
-        snprintf(prog, sizeof(prog), "Step 1 of 3: downloading store files. No store files are downloaded yet.");
+        snprintf(prog, sizeof(prog), "Step 1 of 2: downloading the core store file. No store files are downloaded yet.");
     } else if (eta > 0) {
         unsigned mins = (eta + 59) / 60;
         snprintf(prog, sizeof(prog),
-                 "Step 1 of 3: downloading store files... %s of %s (%u%%). About %u min left on the Wii U Menu.",
+                 "Step 1 of 2: downloading the core store file... %s of %s (%u%%). About %u min left on the Wii U Menu.",
                  gotMb, totalMb, (unsigned) pc, mins);
     } else {
-        snprintf(prog, sizeof(prog), "Step 1 of 3: downloading store files... %s of %s (%u%%).",
+        snprintf(prog, sizeof(prog), "Step 1 of 2: downloading the core store file... %s of %s (%u%%).",
                  gotMb, totalMb, (unsigned) pc);
     }
     const char *title = failed ? "The Wii U Eshop could not finish the store setup yet" : "The Wii U Eshop is preparing the store";
     const char *help = failed
         ? "<p>Check that the console is connected to the Internet and that the SD card has at least "
-          "350 MB free.</p>"
+          "100 MB free (about 75 MB for the store and artwork packs).</p>"
           "<p>Close the eShop and wait on the Wii U Menu. The console tries again automatically and "
           "shows a notification when the store is ready.</p>"
         : "<p>Setup is paused while the eShop is open. Close the eShop and stay on the Wii U Menu. "
           "Setup continues there, also after a reboot.</p>"
-          "<p>Connect the console to the Internet. The console shows a notification when the store is ready.</p>";
+          "<p>The store opens after its core file is ready. Extra artwork downloads in the background "
+          "and the store stays usable meanwhile.</p>";
     snprintf(out, (size_t) cap,
              "<!doctype html><html><head><meta charset=\"utf-8\"><title>The Wii U Eshop</title></head>"
              "<body style=\"margin:0;padding:48px;background:#f5f5f5;color:#333;font-family:sans-serif\">"
@@ -346,17 +522,18 @@ static void store_pack_status_page(char *out, int cap) {
 // Answers requests from the built-in store. Returns false for anything it does
 // not know, so the caller can still proxy when a real server is configured.
 static bool web_serve(int c, const char *path, const char *q) {
+    __atomic_store_n(&s_lastWebReqMs, (uint32_t) OSTicksToMilliseconds(OSGetTime()), __ATOMIC_SEQ_CST);
     if (strcmp(path, "/catalog.json") == 0) return web_send(c, builtin_catalog(), false);
     // The store's server API, answered here so a page load never waits on a dead host.
     if (strcmp(path, "/__wiiueshop__/hello") == 0) { reply_json(c, "{\"ok\":1}"); return true; }
     // The page's diagnostics beacon.
     if (strcmp(path, "/__wiiueshop__/event") == 0) { reply_json(c, "{\"ok\":1}"); return true; }
     if (strcmp(path, "/__wiiueshop__/whoami") == 0) { reply_json(c, "{\"ip\":\"127.0.0.1\"}"); return true; }
-    // Archived video list and poster thumbnails: SD files from the store pack
-    // (store/data/videos.json and store/archive-thumbs/). Reception data is embedded.
+    // Archived video list: core pack (data/videos.json). Poster thumbnails come from the
+    // artwork pack, with the built-in placeholder until that pack is ready. Reception data
+    // is embedded.
     if (strcmp(path, "/archived-videos.json") == 0) {
-        web_send_sd_file(c, "wiiu/wiiu-eshop/store/data/videos.json", "application/json; charset=utf-8",
-                         "public, max-age=86400", nullptr);
+        web_send_core(c, "data/videos.json", true);
         return true;
     }
     if (strncmp(path, "/archive-thumbs/", 16) == 0) {
@@ -364,29 +541,26 @@ static bool web_serve(int c, const char *path, const char *q) {
         bool okName = strlen(name) == 68 && strcmp(name + 64, ".jpg") == 0;
         for (int i = 0; okName && i < 64; i++) okName = hexv(name[i]) >= 0;
         if (!okName) { reply(c, 404, "text/plain", "not found", 9); return true; }
-        char sdRel[128];
-        snprintf(sdRel, sizeof(sdRel), "wiiu/wiiu-eshop/store/archive-thumbs/%s", name);
-        web_send_sd_file(c, sdRel, "image/jpeg", "public, max-age=86400", nullptr);
+        char rel[128];
+        snprintf(rel, sizeof(rel), "archive-thumbs/%s", name);
+        web_send_art(c, rel, true);
         return true;
     }
-    // Game artwork: the icon of a built-in catalogue title, from the SD card
-    // (sd:/wiiu/wiiu-eshop/store/art/<title id>.jpg), so the plugin stays small.
+    // Game artwork: the icon of a built-in catalogue title, from the artwork pack
+    // (art/<title id>.jpg), with the built-in placeholder until it is ready.
     if (strncmp(path, "/ninja/art/", 11) == 0) {
         const char *name = path + 11;
         bool okName = strlen(name) == 20 && strcmp(name + 16, ".jpg") == 0;
         for (int i = 0; okName && i < 16; i++) okName = hexv(name[i]) >= 0;
         if (!okName) { reply(c, 404, "text/plain", "not found", 9); return true; }
-        char sdRel[128];
-        snprintf(sdRel, sizeof(sdRel), "wiiu/wiiu-eshop/store/art/%s", name);
-        if (!web_send_sd_file(c, sdRel, "image/jpeg", "public, max-age=86400", nullptr)) {
-            static bool logged = false;
-            if (!logged) { logged = true; diag("store: %s is missing on the SD card", sdRel); }
-        }
+        char rel[128];
+        snprintf(rel, sizeof(rel), "art/%s", name);
+        web_send_art(c, rel, false);
         return true;
     }
     bool entry_page = strcmp(path, "/ninja/wood_index.html") == 0 || strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0;
     if (entry_page) {
-        if (!store_pack_ready()) {
+        if (!store_core_ready()) {
             char page[2048];
             store_pack_status_page(page, (int) sizeof(page));
             reply(c, 200, "text/html; charset=utf-8", page, (int) strlen(page));
@@ -405,7 +579,12 @@ static bool web_serve(int c, const char *path, const char *q) {
         if (k < 0) hi = mid - 1;
         else lo = mid + 1;
     }
-    if (strncmp(path, "/ninja/store/", 12) == 0) { web_send_sd(c, path, !store_entry); return true; }
+    if (strncmp(path, "/ninja/store/", 12) == 0) {
+        const char *rel = path + 12;
+        if (!store_pack_rel_ok(rel)) { reply(c, 404, "text/plain", "not found", 9); return true; }
+        web_send_core(c, rel, !store_entry);
+        return true;
+    }
     return false;
 }
 
@@ -837,9 +1016,9 @@ static void handle_ping(int c) {
     }
     json_esc(s_miiName, name, sizeof(name));
     snprintf(j, sizeof(j),
-             "{\"v\":\"1.0.0\",\"server\":\"%s\",\"port\":%d,\"builtin\":%d,\"region\":\"%s\",\"user\":\"%s\",\"pid\":%u,\"name\":\"%s\",\"proxy\":%d,\"sd\":%d,\"mount\":%d,\"mocha\":%d,\"bgm\":\"%s\",\"lang\":\"%s\",\"clang\":\"%s\",\"season\":\"%s\",\"music\":[%s],\"nmusic\":%d,\"dl\":%d,\"assets\":%d,\"storepack\":%d,\"nus\":1,\"nusstate\":\"%s\",\"nushost\":\"%s\",\"ask_install\":%d,\"ask_dest\":%d}",
+             "{\"v\":\"1.0.0\",\"server\":\"%s\",\"port\":%d,\"builtin\":%d,\"region\":\"%s\",\"user\":\"%s\",\"pid\":%u,\"name\":\"%s\",\"proxy\":%d,\"sd\":%d,\"mount\":%d,\"mocha\":%d,\"bgm\":\"%s\",\"lang\":\"%s\",\"clang\":\"%s\",\"season\":\"%s\",\"music\":[%s],\"nmusic\":%d,\"dl\":%d,\"assets\":%d,\"storepack\":%d,\"artpack\":%d,\"nus\":1,\"nusstate\":\"%s\",\"nushost\":\"%s\",\"ask_install\":%d,\"ask_dest\":%d}",
              g_cfg.host, g_cfg.port, g_cfg.builtin ? 1 : 0, catalog_region_name(), s_user, (unsigned) s_pid, name, s_proxy ? 1 : 0, sd ? 1 : 0, g_sd_mount_status, g_sd_mocha_status, g_cfg.bgm,
-             lang_code(current_lang_idx()), console_lang_cached(), season_now(), music, count, s_dlState, assets_count(), store_pack_ready() ? 1 : 0,
+             lang_code(current_lang_idx()), console_lang_cached(), season_now(), music, count, s_dlState, assets_count(), store_pack_ready() ? 1 : 0, store_pack_art_ready() ? 1 : 0,
              nus_api_summary(), g_cfg.nus_host, g_cfg.ask_install ? 1 : 0, g_cfg.ask_dest ? 1 : 0);
     reply_json(c, j);
 }
@@ -2380,11 +2559,471 @@ static int open_proxy_ports(bool enable, int onlyPort) {
 
 int local_server_open_proxy(bool enable) { return open_proxy_ports(enable, 0); }
 
+// ---------------------------------------------------------------------------
+// Artwork pack downloader inside the eShop process
+//
+// The Wii U Menu setup thread pauses while an applet has the screen, so artwork continues in
+// the background here through our FSA session and the same HTTPS downloader as the Menu. It
+// runs at low priority, starts after the page has loaded, keeps only the current 8 KiB chunk
+// and copied the manifest-checked resume logic; foreground store requests briefly pause its
+// SD writes so browsing stays responsive. When the pack is verified and its marker is written,
+// the same local server starts serving artwork from it immediately.
+// ---------------------------------------------------------------------------
+static OSThread s_artDlThread __attribute__((aligned(16)));
+static uint8_t s_artDlStack[0x8000] __attribute__((aligned(16)));
+static uint8_t s_artShaBuf[8192] __attribute__((aligned(0x40)));
+static volatile bool s_artDlStarted = false;
+static volatile uint32_t s_artDlInst = 0;
+static uint32_t s_storeInst = 0;
+static bool s_storeMutexInit = false;
+
+static bool art_dl_keep() {
+    return s_artDlInst == g_es_instance && !s_closing;
+}
+
+static void art_cooldown(uint32_t ms) {
+    uint32_t waited = 0;
+    while (s_artDlInst == g_es_instance) {
+        if (s_closing) { OSSleepTicks(OSMillisecondsToTicks(250)); continue; }
+        if (waited >= ms) break;
+        OSSleepTicks(OSMillisecondsToTicks(250));
+        waited += 250;
+    }
+}
+
+struct FsaReadCtx {
+    FSFileHandle h;
+};
+
+// Reads with the mutex taken per chunk, so foreground asset responses are not blocked for a
+// whole pack verification.
+static bool fsa_locked_read_at(void *ctx, uint32_t off, void *out, uint32_t len) {
+    FsaReadCtx *rc = (FsaReadCtx *) ctx;
+    OSLockMutex(&s_storeMutex);
+    bool ok = s_storeOpen && sd_read_at(s_storeSd, rc->h, off, out, (int) len) == (int) len;
+    OSUnlockMutex(&s_storeMutex);
+    return ok;
+}
+
+static bool art_marker_matches_locked() {
+    if (!store_sd_ensure_locked()) return false;
+    char m[96];
+    int n = sd_read_small(s_storeSd, STORE_ART_MARKER_REL, m, sizeof(m));
+    if (n <= 0) return false;
+    char *nl = strpbrk(m, "\r\n");
+    if (nl) *nl = '\0';
+    if (strcmp(m, STORE_ART_SHA256) != 0) return false;
+    uint32_t sz = 0;
+    if (!sd_exists(s_storeSd, STORE_ART_PACK_REL, &sz) || sz != STORE_ART_SIZE) return false;
+    FSFileHandle fh = 0;
+    uint32_t fsz = 0;
+    if (!sd_open_read(s_storeSd, STORE_ART_PACK_REL, &fh, &fsz) || fsz != STORE_ART_SIZE) return false;
+    uint8_t raw[STORE_PACK_HEADER_SIZE];
+    bool ok = sd_read_at(s_storeSd, fh, 0, raw, sizeof(raw)) == (int) sizeof(raw);
+    sd_close(s_storeSd, fh);
+    if (!ok) return false;
+    StorePackHeader h;
+    return store_pack_header_parse(raw, &h) &&
+           store_pack_header_matches(&h, STORE_ART_SIZE, STORE_ART_FILES, STORE_ART_HASH_BUCKETS);
+}
+
+static bool art_write_marker_locked() {
+    if (!store_sd_ensure_locked()) return false;
+    char m[96];
+    int n = snprintf(m, sizeof(m), "%s\n", STORE_ART_SHA256);
+    return n > 0 && sd_write_small(s_storeSd, STORE_ART_MARKER_REL, m, n);
+}
+
+static bool art_finalize_locked() {
+    if (!store_sd_ensure_locked()) return false;
+    if (!sd_rename(s_storeSd, STORE_ART_PART_REL, STORE_ART_PACK_REL)) return false;
+    if (!art_write_marker_locked()) return false;
+    s_artState = 0; // the server validates the new pack on the first artwork request
+    return true;
+}
+
+// SHA-256 of a complete artwork pack file (art thread only; locks per 8 KiB read).
+static bool art_sha256_file(const char *rel, char out[65]) {
+    OSLockMutex(&s_storeMutex);
+    bool ok = store_sd_ensure_locked();
+    FSFileHandle fh = 0;
+    uint32_t fsz = 0;
+    if (ok) ok = sd_open_read(s_storeSd, rel, &fh, &fsz) && fsz == STORE_ART_SIZE;
+    OSUnlockMutex(&s_storeMutex);
+    if (!ok) return false;
+    Sha256 c;
+    sha256_init(c);
+    uint32_t off = 0, last = 0;
+    bool readOk = true;
+    while (off < STORE_ART_SIZE) {
+        if (!art_dl_keep()) { readOk = false; break; }
+        uint32_t want = STORE_ART_SIZE - off;
+        if (want > sizeof(s_artShaBuf)) want = sizeof(s_artShaBuf);
+        OSLockMutex(&s_storeMutex);
+        int n = s_storeOpen ? sd_read_at(s_storeSd, fh, off, s_artShaBuf, (int) want) : -1;
+        OSUnlockMutex(&s_storeMutex);
+        if (n != (int) want) { readOk = false; break; }
+        sha256_update(c, s_artShaBuf, want);
+        off += want;
+        if (off - last >= 262144u || off == STORE_ART_SIZE) {
+            last = off;
+            store_pack_eshop_art_check(off, STORE_ART_SIZE);
+        }
+    }
+    OSLockMutex(&s_storeMutex);
+    if (s_storeOpen) sd_close(s_storeSd, fh);
+    OSUnlockMutex(&s_storeMutex);
+    if (readOk) sha256_hex(c, out);
+    return readOk;
+}
+
+// Header + index + hash validation of a complete artwork file. Uses s_artHash only while the
+// pack is not being served yet; reads lock per chunk.
+static bool art_validate_rel(const char *rel) {
+    OSLockMutex(&s_storeMutex);
+    bool ok = store_sd_ensure_locked();
+    FSFileHandle fh = 0;
+    uint32_t fsz = 0;
+    if (ok) ok = sd_open_read(s_storeSd, rel, &fh, &fsz) && fsz == STORE_ART_SIZE;
+    uint8_t raw[STORE_PACK_HEADER_SIZE];
+    if (ok) ok = sd_read_at(s_storeSd, fh, 0, raw, sizeof(raw)) == (int) sizeof(raw);
+    OSUnlockMutex(&s_storeMutex);
+    StorePackHeader h;
+    if (ok)
+        ok = store_pack_header_parse(raw, &h) &&
+             store_pack_header_matches(&h, STORE_ART_SIZE, STORE_ART_FILES, STORE_ART_HASH_BUCKETS);
+    if (ok) {
+        FsaReadCtx rc{fh};
+        ok = store_pack_validate(fsa_locked_read_at, &rc, &h, s_artHash, STORE_ART_HASH_BUCKETS * 2u);
+    }
+    OSLockMutex(&s_storeMutex);
+    if (s_storeOpen) sd_close(s_storeSd, fh);
+    OSUnlockMutex(&s_storeMutex);
+    return ok;
+}
+
+struct ArtSinkCtx {
+    FSFileHandle h;
+    bool open;
+};
+
+static bool art_sink_open(void *ctx, uint32_t resumeFrom, bool append) {
+    ArtSinkCtx *s = (ArtSinkCtx *) ctx;
+    if (s->open) return false;
+    OSLockMutex(&s_storeMutex);
+    bool ok = store_sd_ensure_locked();
+    FSFileHandle h = 0;
+    if (ok && append) {
+        uint32_t sz = 0;
+        ok = sd_exists(s_storeSd, STORE_ART_PART_REL, &sz) && sz >= resumeFrom &&
+             sd_open_update(s_storeSd, STORE_ART_PART_REL, true, &h);
+        if (ok) ok = sd_set_pos(s_storeSd, h, resumeFrom);
+        if (ok) sd_truncate_here(s_storeSd, h); // drop the old tail after a manifest reroute
+        if (!ok && h) sd_close(s_storeSd, h);
+    } else if (ok) {
+        ok = sd_open_update(s_storeSd, STORE_ART_PART_REL, false, &h);
+    }
+    if (ok) {
+        s->h = h;
+        s->open = true;
+    }
+    OSUnlockMutex(&s_storeMutex);
+    return ok;
+}
+
+static bool art_sink_write(void *ctx, const uint8_t *data, uint32_t len) {
+    ArtSinkCtx *s = (ArtSinkCtx *) ctx;
+    while (len > 0) {
+        if (!art_dl_keep()) return false;
+        uint32_t chunk = len;
+        if (chunk > sizeof(s_storeSd.buf)) chunk = sizeof(s_storeSd.buf);
+        OSLockMutex(&s_storeMutex);
+        bool ok = s_storeOpen && s->open;
+        if (ok) {
+            memcpy(s_storeSd.buf, data, chunk);
+            ok = sd_write_chunk(s_storeSd, s->h, s_storeSd.buf, chunk);
+        }
+        OSUnlockMutex(&s_storeMutex);
+        if (!ok) return false;
+        data += chunk;
+        len -= chunk;
+        // Foreground page is loading assets: give each of its SD reads priority by slowing
+        // our background writes for a short while.
+        uint32_t last = __atomic_load_n(&s_lastWebReqMs, __ATOMIC_SEQ_CST);
+        uint32_t now = (uint32_t) OSTicksToMilliseconds(OSGetTime());
+        if ((uint32_t) (now - last) < 300u) OSSleepTicks(OSMillisecondsToTicks(15));
+    }
+    return true;
+}
+
+static bool art_sink_finish(void *ctx) {
+    ArtSinkCtx *s = (ArtSinkCtx *) ctx;
+    OSLockMutex(&s_storeMutex);
+    bool ok = s->open && s_storeOpen && sd_flush(s_storeSd, s->h);
+    if (s->open && s_storeOpen) sd_close(s_storeSd, s->h);
+    s->open = false;
+    OSUnlockMutex(&s_storeMutex);
+    return ok;
+}
+
+static void art_progress_cb(uint32_t got, void *) { store_pack_eshop_art_download(got); }
+
+static int art_dl_main(int, const char **) {
+    // Let the store page and its first assets load before using the SD card or network.
+    for (int i = 0; i < 30 && art_dl_keep(); i++) OSSleepTicks(OSMillisecondsToTicks(100));
+    unsigned tries = 0;
+    while (art_dl_keep()) {
+        if (store_pack_art_ready()) break;
+        bool readyMark = false;
+        OSLockMutex(&s_storeMutex);
+        readyMark = store_sd_ensure_locked() && art_marker_matches_locked();
+        if (readyMark) s_artState = 0;
+        OSUnlockMutex(&s_storeMutex);
+        if (readyMark) {
+            store_pack_eshop_art_ready();
+            break;
+        }
+        uint32_t finalSz = 0, partSz = 0;
+        OSLockMutex(&s_storeMutex);
+        bool sdOk = store_sd_ensure_locked();
+        bool haveFinal = sdOk && sd_exists(s_storeSd, STORE_ART_PACK_REL, &finalSz);
+        bool havePart = sdOk && sd_exists(s_storeSd, STORE_ART_PART_REL, &partSz);
+        if (sdOk && haveFinal && finalSz != STORE_ART_SIZE) {
+            sd_remove(s_storeSd, STORE_ART_PACK_REL);
+            haveFinal = false;
+        }
+        if (sdOk && havePart && partSz > STORE_ART_SIZE) {
+            sd_remove(s_storeSd, STORE_ART_PART_REL);
+            havePart = false;
+            partSz = 0;
+        }
+        OSUnlockMutex(&s_storeMutex);
+        if (!sdOk) {
+            art_cooldown(5000);
+            continue;
+        }
+
+        // A complete final pack without a valid marker (for example after a power loss
+        // between rename and marker): verify it and write the marker. Read errors keep the
+        // file and retry the check; only a real SHA-256 mismatch removes it.
+        if (haveFinal && finalSz == STORE_ART_SIZE) {
+            char hex[65];
+            bool ok = art_sha256_file(STORE_ART_PACK_REL, hex);
+            if (!art_dl_keep()) break;
+            if (!ok) {
+                diag("store-pack: eShop artwork final read failed; retrying the check");
+                tries++;
+                art_cooldown(15000);
+                continue;
+            }
+            if (strcmp(hex, STORE_ART_SHA256) == 0) {
+                if (!art_validate_rel(STORE_ART_PACK_REL)) {
+                    diag("store-pack: eShop artwork final check read failed; retrying");
+                    tries++;
+                    art_cooldown(15000);
+                    continue;
+                }
+                OSLockMutex(&s_storeMutex);
+                bool wm = store_sd_ensure_locked() && art_write_marker_locked();
+                if (wm) s_artState = 0;
+                OSUnlockMutex(&s_storeMutex);
+                if (wm) {
+                    store_pack_eshop_art_ready();
+                    break;
+                }
+                diag("store-pack: cannot write the artwork ready marker yet; keeping the verified pack");
+                tries++;
+                art_cooldown(15000);
+                continue;
+            }
+            diag("store-pack: eShop artwork final SHA-256 mismatch; removing it");
+            OSLockMutex(&s_storeMutex);
+            if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PACK_REL);
+            OSUnlockMutex(&s_storeMutex);
+            tries++;
+            art_cooldown(10000);
+            continue;
+        }
+
+        // A full .part that was interrupted just before verification.
+        if (havePart && partSz == STORE_ART_SIZE) {
+            char hex[65];
+            bool ok = art_sha256_file(STORE_ART_PART_REL, hex);
+            if (!art_dl_keep()) break;
+            if (!ok) {
+                diag("store-pack: eShop artwork part read failed; retrying the check");
+                tries++;
+                art_cooldown(15000);
+                continue;
+            }
+            if (strcmp(hex, STORE_ART_SHA256) != 0) {
+                diag("store-pack: eShop artwork part SHA-256 mismatch; removing it");
+                OSLockMutex(&s_storeMutex);
+                if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+                OSUnlockMutex(&s_storeMutex);
+                tries++;
+                art_cooldown(10000);
+                continue;
+            }
+            if (!art_validate_rel(STORE_ART_PART_REL)) {
+                diag("store-pack: eShop artwork part check read failed; retrying");
+                tries++;
+                art_cooldown(15000);
+                continue;
+            }
+            OSLockMutex(&s_storeMutex);
+            bool fin = store_sd_ensure_locked() && art_finalize_locked();
+            OSUnlockMutex(&s_storeMutex);
+            if (fin) {
+                store_pack_eshop_art_ready();
+                diag("store-pack: artwork pack ready in the eShop (%u files, %u bytes)",
+                     (unsigned) STORE_ART_FILES, (unsigned) STORE_ART_SIZE);
+                break;
+            }
+            diag("store-pack: cannot finalize the verified artwork pack yet; retrying");
+            tries++;
+            art_cooldown(15000);
+            continue;
+        }
+
+        // Manifest-checked resume offset (keeps good chunks, drops a torn tail).
+        uint32_t resume = 0;
+        if (havePart && partSz > 0) {
+            OSLockMutex(&s_storeMutex);
+            FSFileHandle pf = 0;
+            uint32_t psz = 0;
+            bool popen = s_storeOpen && sd_open_read(s_storeSd, STORE_ART_PART_REL, &pf, &psz);
+            OSUnlockMutex(&s_storeMutex);
+            if (popen) {
+                FsaReadCtx rc{pf};
+                int rr = store_pack_resume_offset(fsa_locked_read_at, &rc, STORE_ART_SIZE, partSz, &resume, nullptr);
+                OSLockMutex(&s_storeMutex);
+                if (s_storeOpen) sd_close(s_storeSd, pf);
+                OSUnlockMutex(&s_storeMutex);
+                if (rr < 0 || resume > partSz) {
+                    OSLockMutex(&s_storeMutex);
+                    if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+                    OSUnlockMutex(&s_storeMutex);
+                    resume = 0;
+                }
+            } else {
+                OSLockMutex(&s_storeMutex);
+                if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+                OSUnlockMutex(&s_storeMutex);
+            }
+        }
+        if (!art_dl_keep()) break;
+
+        store_pack_eshop_art_download(resume);
+        ArtSinkCtx sink{0, false};
+        HttpsFileSink hs{&sink, art_sink_open, art_sink_write, art_sink_finish};
+        int status = 0, detail = 0;
+        int r = https_download_file_sink(STORE_PACK_HOST, STORE_ART_PATH, resume, STORE_ART_SIZE, art_dl_keep,
+                                         art_progress_cb, nullptr, &hs, &status, &detail);
+        if (sink.open) art_sink_finish(&sink);
+        if (s_artDlInst != g_es_instance) break;
+        if (s_closing) {
+            art_cooldown(1000);
+            continue;
+        }
+        if (r != HTTPS_FILE_OK) {
+            if (resume > 0 && (status == 416 || r == HTTPS_FILE_TOO_BIG)) {
+                OSLockMutex(&s_storeMutex);
+                if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+                OSUnlockMutex(&s_storeMutex);
+            }
+            diag("store-pack: eShop artwork download failed (%d, HTTP %d, detail %d)", r, status, detail);
+            tries++;
+            art_cooldown(tries < 4 ? 15000 : 60000);
+            continue;
+        }
+        uint32_t got = 0;
+        OSLockMutex(&s_storeMutex);
+        bool gsz = store_sd_ensure_locked() && sd_exists(s_storeSd, STORE_ART_PART_REL, &got);
+        OSUnlockMutex(&s_storeMutex);
+        if (!gsz || got != STORE_ART_SIZE) {
+            diag("store-pack: eShop artwork size mismatch (%u of %u bytes)", got, (unsigned) STORE_ART_SIZE);
+            tries++;
+            art_cooldown(15000);
+            continue;
+        }
+        store_pack_eshop_art_check(STORE_ART_SIZE, STORE_ART_SIZE);
+        char hex[65];
+        bool hashOk = art_sha256_file(STORE_ART_PART_REL, hex);
+        if (s_artDlInst != g_es_instance) break;
+        if (s_closing) {
+            art_cooldown(1000);
+            continue;
+        }
+        if (!hashOk) {
+            diag("store-pack: eShop artwork check read failed; keeping the download for retry");
+            tries++;
+            art_cooldown(15000);
+            continue;
+        }
+        if (strcmp(hex, STORE_ART_SHA256) != 0) {
+            diag("store-pack: eShop artwork SHA-256 mismatch");
+            OSLockMutex(&s_storeMutex);
+            if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+            OSUnlockMutex(&s_storeMutex);
+            tries++;
+            art_cooldown(15000);
+            continue;
+        }
+        if (!art_validate_rel(STORE_ART_PART_REL)) {
+            diag("store-pack: eShop artwork index check read failed; keeping the verified download for retry");
+            tries++;
+            art_cooldown(15000);
+            continue;
+        }
+        OSLockMutex(&s_storeMutex);
+        bool fin = store_sd_ensure_locked() && art_finalize_locked();
+        OSUnlockMutex(&s_storeMutex);
+        if (fin) {
+            store_pack_eshop_art_ready();
+            diag("store-pack: artwork pack ready in the eShop (%u files, %u bytes)",
+                 (unsigned) STORE_ART_FILES, (unsigned) STORE_ART_SIZE);
+            break;
+        }
+        diag("store-pack: cannot finalize the artwork pack");
+        tries++;
+        art_cooldown(15000);
+    }
+    s_artDlStarted = false;
+    return 0;
+}
+
+static void maybe_start_art_download() {
+    if (!g_cfg.enabled || s_closing) return;
+    if (!s_storeMutexInit || s_storeInst != g_es_instance) return; // local_server_start not run yet this instance
+    if (!store_pack_ready() || store_pack_art_ready()) return;
+    if (s_artDlStarted && s_artDlInst == g_es_instance) return;
+    s_artDlInst = g_es_instance;
+    memset(&s_artDlThread, 0, sizeof(s_artDlThread));
+    if (!OSCreateThread(&s_artDlThread, (OSThreadEntryPointFn) art_dl_main, 0, nullptr,
+                        s_artDlStack + sizeof(s_artDlStack), sizeof(s_artDlStack), 30,
+                        (OSThreadAttributes) (OS_THREAD_ATTRIB_AFFINITY_ANY | OS_THREAD_ATTRIB_DETACHED))) {
+        diag("store-pack: cannot start the eShop artwork downloader");
+        return;
+    }
+    OSSetThreadName(&s_artDlThread, "The Wii U Eshop artwork");
+    s_artDlStarted = true;
+    OSResumeThread(&s_artDlThread);
+    diag("store-pack: eShop artwork downloader started");
+}
+
 void local_server_start() {
     OSInitMutex(&s_apiMutex);
     OSInitMutex(&s_upMutex);
     OSInitMutex(&s_webMutex);
-    OSInitMutex(&s_storeMutex);
+    if (s_storeInst != g_es_instance || !s_storeMutexInit) {
+        s_storeInst = g_es_instance;
+        OSInitMutex(&s_storeMutex);
+        s_storeMutexInit = true;
+        s_storeOpen = false;
+        s_coreState = s_artState = 0;
+        s_phIconLen = s_phMovieLen = 0;
+    }
     if (g_cfg.logging && WEB_MAX_RAW > WEB_BUF_SIZE)
         OSReport("[The Wii U Eshop] built-in store asset %u bytes > %u buffer\n", (unsigned) WEB_MAX_RAW,
                  (unsigned) WEB_BUF_SIZE);
@@ -2397,6 +3036,7 @@ void local_server_start() {
          s_miiName, s_user);
     if (s_dlState != DL_DONE && s_dlState != DL_ERROR && s_dlState != DL_CANCELLED) s_dlState = DL_IDLE; // a download cut by closing the eShop
     if (s_spState == 2) s_spState = 0; // measure again on this launch (when a WUP page asks)
+    maybe_start_art_download();
     if (s_lsock >= 0 && s_lsockInst == g_es_instance) { // proxy mode: the socket is open already
         start_workers(s_lsock);
         return;
@@ -2436,7 +3076,10 @@ void local_server_closing() {
 }
 
 // The eShop came back from socket_lib_finish (it initialises the library again).
-void local_server_reopened() { s_closing = false; }
+void local_server_reopened() {
+    s_closing = false;
+    maybe_start_art_download();
+}
 
 // Wii U Menu: the applet closed. Its threads and sockets died with its process; forget them.
 void local_server_on_applet_closed() {
@@ -2454,6 +3097,13 @@ void local_server_on_applet_closed() {
         else s_dlState = DL_ERROR; // a download cut by closing the eShop
     }
     if (s_spState == 1) s_spState = 0;
+    s_storeInst = 0;
+    s_storeMutexInit = false;
+    s_storeOpen = false;
+    s_coreState = s_artState = 0;
+    s_phIconLen = s_phMovieLen = 0;
+    s_artDlStarted = false;
+    s_artDlInst = 0;
     nus_api_forget();
 }
 

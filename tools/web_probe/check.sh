@@ -5,10 +5,10 @@
 # 2. The lookup table is sorted (the plugin binary-searches it).
 # 3. Each catalogue is valid JSON with sane NUS entries.
 # 4. Every file the page links to (html, css and literal js paths) is embedded, from
-#    assets.cpp, or in shop/ninja/store/ (served from sd:/wiiu/wiiu-eshop/store/ on the
-#    console or in the first-run store pack), so the console cannot ask for something
-#    nothing answers. Only the project-owned store integration scripts and data stay
-#    embedded (plugin memory).
+#    assets.cpp, or in shop/ninja/store/ (packed into store-core.pack/store-art.pack and
+#    served from sd:/wiiu/wiiu-eshop/store-*.pack on the console), so the console cannot
+#    ask for something nothing answers. Only the project-owned store integration scripts
+#    and data stay embedded (plugin memory).
 #
 #   tools/web_probe/check.sh
 set -euo pipefail
@@ -67,10 +67,13 @@ def from_assets_cpp(full):
     return full.startswith(("/ninja/img/geisha/", "/ninja/img/native/")) and full.endswith(".png")
 
 def from_sd_store(full):
-    # The other store files are served from the SD card (sd:/wiiu/wiiu-eshop/store/),
-    # filled by the first-run store pack (or shop/ninja/store/ in the project).
-    return (full.startswith("/ninja/store/") and
-            os.path.isfile(os.path.join("shop/ninja/store", full[len("/ninja/store/"):])))
+    # The other store files are served from the indexed packs on the SD card (core pack, or
+    # artwork pack for /ninja/art/), built from shop/ninja/store/ by tools/pack_store.py.
+    if full.startswith("/ninja/store/") and full not in embedded_store_ok:
+        return os.path.isfile(os.path.join("shop/ninja/store", full[len("/ninja/store/"):]))
+    if full.startswith("/archive-thumbs/"):
+        return os.path.isfile(os.path.join("shop/ninja/store", full.lstrip("/")))
+    return False
 
 def served(full):
     return full in paths or from_assets_cpp(full) or from_sd_store(full)

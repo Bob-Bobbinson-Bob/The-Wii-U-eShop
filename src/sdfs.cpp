@@ -169,11 +169,29 @@ int sd_read_at(SdSession &s, FSFileHandle h, uint32_t off, void *out, int len) {
     return total;
 }
 
-int sd_read_seq(SdSession &s, FSFileHandle h, int max) {
+int sd_read_pos(SdSession &s, FSFileHandle h, uint32_t off, int max) {
     int want = max < (int) sizeof(s.buf) ? max : (int) sizeof(s.buf);
     if (want <= 0) return 0;
-    FSStatus n = FSReadFile(&s.cli, &s.blk, s.buf, 1, want, h, 0, FS_ERROR_FLAG_ALL);
+    FSStatus n = FSReadFileWithPos(&s.cli, &s.blk, s.buf, 1, want, off, h, 0, FS_ERROR_FLAG_ALL);
     return n < 0 ? -1 : (int) n;
+}
+
+bool sd_open_update(SdSession &s, const char *rel, bool existing, FSFileHandle *h) {
+    char p[256];
+    sd_path(s, rel, p, sizeof(p));
+    return FSOpenFile(&s.cli, &s.blk, p, existing ? "r+" : "w", h, FS_ERROR_FLAG_ALL) == FS_STATUS_OK;
+}
+
+bool sd_set_pos(SdSession &s, FSFileHandle h, uint32_t pos) {
+    return FSSetPosFile(&s.cli, &s.blk, h, pos, FS_ERROR_FLAG_ALL) == FS_STATUS_OK;
+}
+
+bool sd_truncate_here(SdSession &s, FSFileHandle h) {
+    return FSTruncateFile(&s.cli, &s.blk, h, FS_ERROR_FLAG_ALL) == FS_STATUS_OK;
+}
+
+bool sd_flush(SdSession &s, FSFileHandle h) {
+    return FSFlushFile(&s.cli, &s.blk, h, FS_ERROR_FLAG_ALL) == FS_STATUS_OK;
 }
 
 int sd_list_json(SdSession &s, const char *relDir, const char *ext, char *out, int outSize) {

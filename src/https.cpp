@@ -9,6 +9,7 @@
 #include <mbedtls/ssl.h>
 
 #include <strings.h>
+#include <unistd.h>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -312,10 +313,59 @@ static void close_tls(Tls *t, Conn *c) {
     c->sock = -1;
 }
 
+struct HttpsFileSinkCtx {
+    const char *path;
+    FILE *file;
+};
+
+static bool file_sink_open(void *ctx, uint32_t resumeFrom, bool append) {
+    HttpsFileSinkCtx *s = (HttpsFileSinkCtx *) ctx;
+    s->file = nullptr;
+    if (append) {
+        s->file = fopen(s->path, "r+b"); // overwrite from resumeFrom
+        if (!s->file) return false;
+        if (resumeFrom > 0 && fseek(s->file, (long) resumeFrom, SEEK_SET) != 0) {
+            fclose(s->file);
+            s->file = nullptr;
+            return false;
+        }
+        // Drop any old bytes after the manifest-checked resume point (best effort: not every
+        // devoptab supports ftruncate). Without the old tail the next resume sees only new bytes.
+        if (resumeFrom > 0) ftruncate(fileno(s->file), (off_t) resumeFrom);
+    } else {
+        s->file = fopen(s->path, "wb");
+        if (!s->file) return false;
+    }
+    return true;
+}
+
+static bool file_sink_write(void *ctx, const uint8_t *data, uint32_t len) {
+    HttpsFileSinkCtx *s = (HttpsFileSinkCtx *) ctx;
+    return s->file && fwrite(data, 1, (size_t) len, s->file) == (size_t) len;
+}
+
+static bool file_sink_finish(void *ctx) {
+    HttpsFileSinkCtx *s = (HttpsFileSinkCtx *) ctx;
+    if (!s->file) return false;
+    bool ok = fflush(s->file) == 0;
+    ok = fclose(s->file) == 0 && ok;
+    s->file = nullptr;
+    return ok;
+}
+
 int https_download_file(const char *host, const char *path, const char *destPath, uint32_t resumeFrom, uint32_t maxSize,
                         KeepGoing keepGoing, DownloadProgress onProgress, void *progressCtx, int *httpStatus, int *detail) {
+    HttpsFileSinkCtx fs = {destPath, nullptr};
+    HttpsFileSink sink = {&fs, file_sink_open, file_sink_write, file_sink_finish};
+    return https_download_file_sink(host, path, resumeFrom, maxSize, keepGoing, onProgress, progressCtx, &sink, httpStatus, detail);
+}
+
+int https_download_file_sink(const char *host, const char *path, uint32_t resumeFrom, uint32_t maxSize,
+                             KeepGoing keepGoing, DownloadProgress onProgress, void *progressCtx,
+                             const HttpsFileSink *sink, int *httpStatus, int *detail) {
     if (httpStatus) *httpStatus = 0;
     if (detail) *detail = 0;
+    if (!sink || !sink->open || !sink->write || !sink->finish) return HTTPS_FILE_MEMORY;
     const int HOST_CAP = 128, PATH_CAP = 6144, REQ_CAP = 7168, HDR_CAP = 16384, BUF_CAP = 8192;
     char *curHost = (char *) malloc((size_t) HOST_CAP);
     char *curPath = (char *) malloc((size_t) PATH_CAP);
@@ -432,8 +482,7 @@ int https_download_file(const char *host, const char *path, const char *destPath
             bool haveLen = header_value(hdr, hdrEnd, "Content-Length", clen, sizeof(clen));
             unsigned long long expectBody = haveLen ? strtoull(clen, nullptr, 10) : 0;
             bool append = status == 206 && resumeFrom > 0;
-            FILE *out = fopen(destPath, append ? "ab" : "wb");
-            if (!out) {
+            if (!sink->open(sink->ctx, append ? resumeFrom : 0, append)) {
                 close_tls(t, &c);
                 result = HTTPS_FILE_IO;
                 break;
@@ -447,7 +496,7 @@ int https_download_file(const char *host, const char *path, const char *destPath
             if (!tooBig && have > 0) {
                 if ((unsigned long long) have > (unsigned long long) maxSize - total) {
                     tooBig = true;
-                } else if (fwrite(hdr + hdrEnd, 1, (size_t) have, out) != (size_t) have) {
+                } else if (!sink->write(sink->ctx, hdr + hdrEnd, (uint32_t) have)) {
                     ioOk = false;
                 } else {
                     total += (unsigned long long) have;
@@ -467,7 +516,7 @@ int https_download_file(const char *host, const char *path, const char *destPath
                         tooBig = true;
                         break;
                     }
-                    if (fwrite(buf, 1, (size_t) r, out) != (size_t) r) {
+                    if (!sink->write(sink->ctx, buf, (uint32_t) r)) {
                         ioOk = false;
                         break;
                     }
@@ -490,8 +539,7 @@ int https_download_file(const char *host, const char *path, const char *destPath
                 break;
             }
             if (onProgress && !tooBig && total != lastReport) onProgress((uint32_t) total, progressCtx);
-            bool flushOk = fflush(out) == 0;
-            fclose(out);
+            bool flushOk = sink->finish(sink->ctx);
             close_tls(t, &c);
             if (paused) {
                 result = HTTPS_FILE_PAUSED;

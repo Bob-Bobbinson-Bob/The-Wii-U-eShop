@@ -37,12 +37,20 @@ bool sd_open_write(SdSession &s, const char *rel, FSFileHandle *h);
 bool sd_write_chunk(SdSession &s, FSFileHandle h, const void *alignedBuf, uint32_t len);
 void sd_close(SdSession &s, FSFileHandle h);
 
-// Random-access reads (zip packages).
+// Random-access reads (indexed store packs).
 bool sd_open_read(SdSession &s, const char *rel, FSFileHandle *h, uint32_t *size);
 int sd_read_at(SdSession &s, FSFileHandle h, uint32_t off, void *out, int len);
+// Reads up to max bytes at off into the session's aligned buffer (valid until the next call on
+// this session). Returns bytes read, 0 at the end, or -1.
+int sd_read_pos(SdSession &s, FSFileHandle h, uint32_t off, int max);
+
+// Update/create a file for the eShop background downloader (resume at a byte offset).
+bool sd_open_update(SdSession &s, const char *rel, bool existing, FSFileHandle *h);
+bool sd_set_pos(SdSession &s, FSFileHandle h, uint32_t pos);
+bool sd_truncate_here(SdSession &s, FSFileHandle h); // cut the file at the current position
+bool sd_flush(SdSession &s, FSFileHandle h);
 // Sequential read for streaming (store files): the bytes land in s.buf and stay valid
 // until the next call on this session. Returns bytes read, 0 at the end, or -1.
-int sd_read_seq(SdSession &s, FSFileHandle h, int max);
 
 // Lists "<dir>/*.<ext>" names (without extension) into out (comma separated, JSON-quoted). Returns count.
 int sd_list_json(SdSession &s, const char *relDir, const char *ext, char *out, int outSize);

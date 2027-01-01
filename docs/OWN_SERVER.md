@@ -28,8 +28,8 @@ What it serves:
 |---|---|
 | `shop/ninja/` | The store page (no need to change it) |
 | `shop/catalog.json` | Your catalog: programs, prices, news |
-| `shop/ninja/store/data/videos.json`, `title_videos.json`, `reviews.json` | Archived video catalog, title-to-video map and Wikipedia reception data (PC server; on the console `videos.json` comes from the first-run store pack, and `title_videos.json` and `reviews.json` are embedded in the plugin) |
-| `shop/ninja/store/archive-thumbs/` | Archived video cover thumbnails (served at `/archive-thumbs/<sha256>.jpg`) |
+| `shop/ninja/store/data/videos.json`, `title_videos.json`, `reviews.json` | Archived video catalog, title-to-video map and Wikipedia reception data (PC server; on the console `videos.json` comes from the core store pack, and `title_videos.json` and `reviews.json` are embedded in the plugin) |
+| `shop/ninja/store/archive-thumbs/` | Archived video cover thumbnails (served at `/archive-thumbs/<sha256>.jpg`; on the console they come from the artwork pack) |
 | `shop_cache/reviews.json` | Reviews written by your store's users (created automatically) |
 
 Find the PC's LAN address (macOS `ipconfig getifaddr en0`, Windows `ipconfig`, Linux `hostname -I`) and allow Python through the PC's firewall. The console no longer connects to this server: it always loads the built-in store. Use the server for PC access only.
@@ -64,7 +64,7 @@ The simulated balance is limited to **$100,000 USD**. In **Settings → Currency
 
 ## Plugin updates
 
-The upstream self-updater is **disabled in this fork**: the upstream release of the original projects do not contain the NUSspli backend, so accepting one would replace this plugin with a build that has no `/nus/*` endpoints. The store shows a note in Settings instead of offering the update. Update by rebuilding this tree and copying the new `wiiu-eshop.wps` over the old one. Users copy only the `.wps`; the store pack lives in the repository at `store-pack/wiiu-eshop-store.pack` (the plugin downloads it from the raw GitHub URL on first run), so the GitHub release only needs `wiiu-eshop.wps`.
+The upstream self-updater is **disabled in this fork**: the upstream release of the original projects do not contain the NUSspli backend, so accepting one would replace this plugin with a build that has no `/nus/*` endpoints. The store shows a note in Settings instead of offering the update. Update by rebuilding this tree and copying the new `wiiu-eshop.wps` over the old one. Users copy only the `.wps`; the two store packs live in the repository at `store-pack/wiiu-eshop-core.pack` and `store-pack/wiiu-eshop-art.pack` (the plugin downloads them from the raw GitHub URLs on first run), so the GitHub release only needs `wiiu-eshop.wps`.
 
 ## 3. Adding titles to the catalog by hand
 

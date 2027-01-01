@@ -2,10 +2,22 @@
 #pragma once
 #include <stdint.h>
 
-// Store pack file stored in the repository (not a release asset) for the files the plugin does not embed.
+// Two indexed store packs stored in the repository (not release assets) for the files the
+// plugin does not embed. The core pack opens the store; the artwork pack adds icons and
+// archived video covers. Both are downloaded once from raw.githubusercontent.com.
 #define STORE_PACK_HOST "raw.githubusercontent.com"
-#define STORE_PACK_PATH "/Bob-Bobbinson-Bob/The-Wii-U-eShop/main/store-pack/wiiu-eshop-store.pack"
-#define STORE_PACK_MAGIC "WUEPK001"
-#define STORE_PACK_SIZE 73952282ULL
-#define STORE_PACK_SHA256 "7841f255ab7b23a689491808289ebd194a4c5c0722fb1ad809c81d3c23b3bf5a"
-#define STORE_PACK_FILES 7223
+#define STORE_CORE_PATH "/Bob-Bobbinson-Bob/The-Wii-U-eShop/main/store-pack/wiiu-eshop-core.pack"
+#define STORE_CORE_SIZE 10895918ULL
+#define STORE_CORE_SHA256 "47d9ee67743d3cde83ccd67f30a080d6b761204b389bd248d8f5bd1326052b77"
+#define STORE_CORE_FILES 289
+#define STORE_CORE_HASH_BUCKETS 1024
+#define STORE_ART_PATH "/Bob-Bobbinson-Bob/The-Wii-U-eShop/main/store-pack/wiiu-eshop-art.pack"
+#define STORE_ART_SIZE 63606626ULL
+#define STORE_ART_SHA256 "92f75479aff0f09109934db7360c4591fe8caa8468118bcfb20e2a3c1ea6920d"
+#define STORE_ART_FILES 6934
+#define STORE_ART_HASH_BUCKETS 16384
+#define STORE_PACK_MAGIC "WUEPK002"
+#define STORE_PACK_RECORD_SIZE 136
+#define STORE_PACK_PATH_MAX 128
+#define STORE_PACK_CHUNK_SIZE 1048576U
+#define STORE_PACK_MAX_ASSET_SIZE (16U * 1024U * 1024U)

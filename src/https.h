@@ -43,3 +43,18 @@ enum {
 int https_download_file(const char *host, const char *path, const char *destPath, uint32_t resumeFrom,
                         uint32_t maxSize, KeepGoing keepGoing, DownloadProgress onProgress, void *progressCtx,
                         int *httpStatus, int *detail);
+
+// Sink for https_download_file_sink (used inside the eShop process, where the wut "fs:/"
+// devoptab does not work and files are written through an FSA session instead).
+// open(resumeFrom, append): append is true for HTTP 206 and means bytes [0, resumeFrom) are
+// already in the destination and writing continues at resumeFrom; false starts at offset 0 and
+// discards old bytes. write() receives the body in order. finish() flushes and closes once.
+struct HttpsFileSink {
+    void *ctx;
+    bool (*open)(void *ctx, uint32_t resumeFrom, bool append);
+    bool (*write)(void *ctx, const uint8_t *data, uint32_t len);
+    bool (*finish)(void *ctx);
+};
+int https_download_file_sink(const char *host, const char *path, uint32_t resumeFrom, uint32_t maxSize,
+                             KeepGoing keepGoing, DownloadProgress onProgress, void *progressCtx,
+                             const HttpsFileSink *sink, int *httpStatus, int *detail);

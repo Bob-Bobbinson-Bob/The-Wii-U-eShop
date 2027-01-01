@@ -15,16 +15,17 @@ when it is requested (see web_serve() in src/local_server.cpp).
 Most store front-end files under shop/ninja/store/ are NOT embedded: only the
 project-owned page files are (store.js, store.css, js/store-adapter.js,
 js/store-integration.js, data/title_videos.json and data/reviews.json). The other
-original store files are packed by tools/pack_store.py into store-pack/wiiu-eshop-store.pack
-and downloaded once by the plugin to sd:/wiiu/wiiu-eshop/store/. Embedding them all
-would add megabytes to the plugin's loaded .rodata and exhaust Aroma's plugin memory.
+original store files are packed by tools/pack_store.py into store-pack/wiiu-eshop-core.pack
+and store-pack/wiiu-eshop-art.pack and downloaded once by the plugin to
+sd:/wiiu/wiiu-eshop/store-core.pack and store-art.pack. Embedding them all would add
+megabytes to the plugin's loaded .rodata and exhaust Aroma's plugin memory.
 
 The catalogue icons are not embedded either: compiling their 8.8 MB blob into the
 plugin made its loaded data about 12 MB, and Aroma then refused to load it ("Failed
 to load plugin"). This script copies data/nus_art/<title id>.jpg to
-shop/ninja/store/art/ instead, so tools/pack_store.py puts them in the release pack
+shop/ninja/store/art/ instead, so tools/pack_store.py puts them in the artwork pack
 and the plugin answers /ninja/art/<title id>.jpg from
-sd:/wiiu/wiiu-eshop/store/art/.
+sd:/wiiu/wiiu-eshop/store-art.pack (path art/<title id>.jpg).
 """
 import json
 import os
@@ -170,7 +171,7 @@ def ship_art():
 
     The icons are NOT compiled into the plugin any more: the 8.8 MB blob in the loaded
     .rodata made the plugin too big for Aroma's plugin memory ("Failed to load plugin").
-    The plugin serves /ninja/art/<title id>.jpg from sd:/wiiu/wiiu-eshop/store/art/.
+    The plugin serves /ninja/art/<title id>.jpg from the artwork pack (art/<title id>.jpg).
     Returns (count, bytes, copied) or None when an icon is not a JPEG.
     """
     names = sorted(n for n in os.listdir(ART_SRC) if re.fullmatch(r"[0-9a-f]{16}\.jpg", n))
@@ -250,8 +251,8 @@ def main():
         blobs.append((name, gz))
 
     # The store front-end's other files (page, controllers, styles, images, XML messages, metadata)
-    # are in the first-run store pack (tools/pack_store.py) and served from
-    # sd:/wiiu/wiiu-eshop/store/ by web_send_sd(); they are not embedded.
+    # are in the indexed store packs (tools/pack_store.py: store-core.pack or
+    # store-art.pack) and served from them by the local server; they are not embedded.
 
     entries.sort(key=lambda e: e[0])
     max_raw = max(e[4] for e in entries)

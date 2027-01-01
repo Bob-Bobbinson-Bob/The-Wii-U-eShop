@@ -63,8 +63,8 @@ int main() {
             fail("WEB_ASSETS is not sorted at %s (binary search would miss files)", WEB_ASSETS[i].path);
         }
     }
-    // Artwork: one JPEG per catalogue title, shipped on the SD card in shop/ninja/store/art/
-    // (the plugin answers /ninja/art/<title id>.jpg from sd:/wiiu/wiiu-eshop/store/art/).
+    // Artwork: one JPEG per catalogue title, shipped in the artwork pack
+    // (the plugin answers /ninja/art/<title id>.jpg from store-art.pack path art/).
     // It is not compiled into the plugin: the 8.8 MB blob exhausted Aroma's plugin memory.
     int arts = 0;
     if (DIR *d = opendir("data/nus_art")) {

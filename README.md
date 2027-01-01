@@ -16,10 +16,10 @@ See the announcement video below.
 A modded Wii U with Aroma CFW is required to use this (other CFW's such as Tirumisu are untested).
 1. Grab the latest wiiu-eshop.wps GitHub release as well as your Wii U's SD card
 2. Copy it to the wiiu/environments/aroma/plugins/ folder on your SD card
-3. Plug your SD card into your Wii U, turn on your Wii U and give it some time (around 30 mins) to initialise the eShop for the first time. Stay on the Wii U Home Menu until it is done. This setup only happens once, so be patient.
+3. Plug your SD card into your Wii U and turn it on. On the first start, keep the console connected to the Internet on the Wii U Home Menu until the setup notification says the store is ready. The small core file is about 11 MB and downloads first; the extra artwork (about 63 MB) downloads in the background and the eShop stays usable meanwhile.
 4. You now have a working Wii U eShop. :)
 
-On the first start, keep the console connected to the Internet on the Wii U Menu until the setup notification appears. The plugin downloads the store pack from this repository and saves it to the SD card. The SD card needs at least 350 MB free for this one-time setup. Only `wiiu-eshop.wps` is in the GitHub release; the store pack is in `store-pack/wiiu-eshop-store.pack` in the repository.
+On the first start, the plugin downloads two indexed store files from this repository and saves them on the SD card: `store-core.pack` (about 11 MB) and `store-art.pack` (about 63 MB). The SD card needs at least 100 MB free for this one-time setup. Only `wiiu-eshop.wps` is in the GitHub release; both packs are in `store-pack/` in the repository.
 
 ## How this was made and its AI usage
 
@@ -28,9 +28,9 @@ On the first start, keep the console connected to the Internet on the Wii U Menu
 * In short, I didn't just go the AI and say 'Make the Wii U's eShop work, make no mistakes'. I had to guide it along the way what to do and which pieces of the 'jigsaw' to put together to produce this final piece of work.
 
 ## Publishing notes
-* Only `wiiu-eshop.wps` goes in the GitHub release. Commit `store-pack/wiiu-eshop-store.pack` in the repository so the plugin can download it from the raw GitHub URL on first start.
+* Only `wiiu-eshop.wps` goes in the GitHub release. Commit `store-pack/wiiu-eshop-core.pack` and `store-pack/wiiu-eshop-art.pack` in the repository so the plugin can download them from the raw GitHub URLs on first start.
 * For a clean repository, use a fresh initial commit or a new repository. Earlier commits in the existing local history still contain the removed eShop images and screenshots.
-* To rebuild the pack, keep the ignored `shop/ninja/store/` folder locally (except the embedded files) and run `python3 tools/pack_store.py`.
+* To rebuild the packs, keep the ignored `shop/ninja/store/` folder locally (except the embedded files) and run `python3 tools/pack_store.py`. The normal `make` build also regenerates the packs when `shop/ninja/store/` is present, or checks them when it is not.
 
 ## Using the eShop
 
@@ -42,7 +42,7 @@ On the first start, keep the console connected to the Internet on the Wii U Menu
 
 ## More features
 
-* **Built-in store:** the store pages and catalogues are built into the plugin. The other store files are unpacked once to the SD card. No PC, Python or separate server is needed.
+* **Built-in store:** the store pages and catalogues are built into the plugin. The other store files and artwork are read directly from two indexed packs on the SD card, without extracting thousands of files. The store opens once the core pack is ready and extra artwork loads in the background with placeholders until then. No PC, Python or separate server is needed.
 * **Download bar:** a small progress bar stays at the bottom of every store page while a NUS download runs. Tap it to open **Download status**.
 * **Reviews:** star ratings and comments, including shared reviews from other consoles, signed with your account and Mii.
 * **Archived Videos:** a searchable shelf of classic eShop trailers with high and low quality streams. The video files stream from the Internet Archive.
@@ -78,9 +78,9 @@ Some options are also in the store under **Settings**, for example **Download to
 
 ## Logs and troubleshooting
 
-The plugin writes these logs to `sd:/wiiu/wiiu-eshop/` when `logging=1`: `wiiu-eshop.log`, `wiiu-eshop-home.log`, `wiiu-eshop-diag.txt`, `wiiu-eshop-diag-job.txt`, `wiiu-eshop-note.txt` and `wiiu-eshop-trace.txt`. The extracted store files are in `sd:/wiiu/wiiu-eshop/store/`. Turn off **Enable logging (wiiu/wiiu-eshop)** in the Aroma plugin menu or set `logging=0` to stop all project logs.
+The plugin writes these logs to `sd:/wiiu/wiiu-eshop/` when `logging=1`: `wiiu-eshop.log`, `wiiu-eshop-home.log`, `wiiu-eshop-diag.txt`, `wiiu-eshop-diag-job.txt`, `wiiu-eshop-note.txt` and `wiiu-eshop-trace.txt`. The two store packs are `sd:/wiiu/wiiu-eshop/store-core.pack` and `sd:/wiiu/wiiu-eshop/store-art.pack`. An extracted `store/` folder from an older version is no longer used and can be deleted. Turn off **Enable logging (wiiu/wiiu-eshop)** in the Aroma plugin menu or set `logging=0` to stop all project logs.
 
-If the first setup does not finish, keep the console on the Wii U Menu and connected to the Internet. The plugin retries the store pack download and resumes it on the next start. Check that the SD card has at least 350 MB free. The setup page reports the current state, and the logs show the details.
+If the first setup does not finish, keep the console on the Wii U Menu and connected to the Internet. The plugin retries the download and resumes it on the next start; both packs are checked for size, SHA-256 and a valid index before use. Check that the SD card has at least 100 MB free. The setup page reports the current state, and the logs show the details.
 
 ## Documentation
 
@@ -109,10 +109,11 @@ Local checks that need no Wii U toolchain:
 
 ```sh
 bash tools/web_probe/check.sh
+bash tools/pack_probe/check.sh
 python3 tools/pack_store.py --check
 ```
 
-Keep the generated files (`src/web_assets.cpp`, `data/nus_catalog_*.json`, `data/store_catalog.json`, `src/store_pack_data.h` and `store-pack/wiiu-eshop-store.pack`) in the repository, and commit all new source, data and store-pack files before you publish, so a fresh clone can build without the ignored store files. To rebuild the store files from the local `shop/ninja/store/` folder (ignored by git) and the downloaded icons (`data/nus_art/`, ignored by git), run:
+Keep the generated files (`src/web_assets.cpp`, `data/nus_catalog_*.json`, `data/store_catalog.json`, `src/store_pack_data.h`, `store-pack/wiiu-eshop-core.pack` and `store-pack/wiiu-eshop-art.pack`) in the repository, and commit all new source, data and store-pack files before you publish, so a fresh clone can build without the ignored store files. To rebuild the store files from the local `shop/ninja/store/` folder (ignored by git) and the downloaded icons (`data/nus_art/`, ignored by git), run:
 
 ```sh
 python3 tools/build_nus_catalog.py --download
@@ -121,7 +122,7 @@ python3 tools/gen_web_assets.py
 python3 tools/pack_store.py
 ```
 
-`tools/pack_store.py` writes `store-pack/wiiu-eshop-store.pack` and `src/store_pack_data.h`. If the repository owner, name, branch or pack path changes, update `HOST`, `REPO`, `BRANCH` and `PACK_REL` in `tools/pack_store.py` before you run it. Rebuild `wiiu-eshop.wps` after any change to the embedded store files or to the pack header.
+`tools/pack_store.py` writes both packs and `src/store_pack_data.h`. If the repository owner, name, branch or pack path changes, update `HOST`, `REPO`, `BRANCH`, `CORE_PACK_REL` and `ART_PACK_REL` in `tools/pack_store.py` before you run it. Rebuild `wiiu-eshop.wps` after any change to the embedded store files or to the pack header.
 
 ## Credits
 
