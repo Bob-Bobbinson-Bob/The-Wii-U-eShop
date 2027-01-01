@@ -94,3 +94,6 @@ wiiudumps/
 
 # Global reviews server (owner only)
 reviews/
+
+# Local agent instructions: keep on disk, never in the repository
+AGENTS.md
