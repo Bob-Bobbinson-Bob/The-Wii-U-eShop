@@ -272,25 +272,57 @@ static void store_pack_mb(uint32_t bytes, char *out, size_t cap) {
 // from the Menu process through shared plugin memory, so the wait and the pause are clear.
 static void store_pack_status_page(char *out, int cap) {
     bool failed = store_pack_failed();
+    int phase = store_pack_phase();
     uint32_t got = store_pack_got_bytes();
     uint32_t total = store_pack_total_bytes();
-    uint32_t pc = store_pack_percent();
     uint32_t eta = store_pack_eta_seconds();
+    uint32_t done = store_pack_phase_done();
+    uint32_t ptotal = store_pack_phase_total();
+    uint32_t pc = store_pack_phase_percent();
     if (total == 0) total = 1;
+    if (ptotal == 0) ptotal = 1;
     if (pc > 100) pc = 100;
-    char gotMb[24], totalMb[24], prog[240];
+    char gotMb[24], totalMb[24], doneMb[24], prog[300];
     store_pack_mb(got, gotMb, sizeof(gotMb));
     store_pack_mb(total, totalMb, sizeof(totalMb));
-    if (pc >= 100) {
-        snprintf(prog, sizeof(prog), "All store files are downloaded. Finishing the store setup...");
+    store_pack_mb(done, doneMb, sizeof(doneMb));
+    if (phase == STORE_PACK_PHASE_CHECK) {
+        if (pc >= 100) {
+            snprintf(prog, sizeof(prog), "Step 2 of 3: checking the downloaded file... 100%% (%s checked).", totalMb);
+        } else {
+            snprintf(prog, sizeof(prog),
+                     "Step 2 of 3: checking the downloaded file is complete and correct... %u%% (%s of %s checked).",
+                     (unsigned) pc, doneMb, totalMb);
+        }
+    } else if (phase == STORE_PACK_PHASE_UNPACK) {
+        if (eta > 0 && pc < 100) {
+            unsigned mins = (eta + 59) / 60;
+            snprintf(prog, sizeof(prog),
+                     "Step 3 of 3: unpacking the store files onto the SD card... %u%% (%u of %u files). About %u min left on the Wii U Menu.",
+                     (unsigned) pc, (unsigned) done, (unsigned) ptotal, mins);
+        } else {
+            snprintf(prog, sizeof(prog), "Step 3 of 3: unpacking the store files onto the SD card... %u%% (%u of %u files).",
+                     (unsigned) pc, (unsigned) done, (unsigned) ptotal);
+        }
+    } else if (phase == STORE_PACK_PHASE_FINISH) {
+        if (failed) {
+            snprintf(prog, sizeof(prog),
+                     "All store files are unpacked. Saving the ready marker failed; the console will retry.");
+        } else {
+            snprintf(prog, sizeof(prog), "Finishing the store setup: saving the ready marker...");
+        }
+    } else if (phase == STORE_PACK_PHASE_READY) {
+        snprintf(prog, sizeof(prog), "Store setup is ready.");
     } else if (got == 0) {
-        snprintf(prog, sizeof(prog), "No store files are downloaded yet.");
+        snprintf(prog, sizeof(prog), "Step 1 of 3: downloading store files. No store files are downloaded yet.");
     } else if (eta > 0) {
         unsigned mins = (eta + 59) / 60;
-        snprintf(prog, sizeof(prog), "%s of %s downloaded (%u%%). About %u min left on the Wii U Menu.",
+        snprintf(prog, sizeof(prog),
+                 "Step 1 of 3: downloading store files... %s of %s (%u%%). About %u min left on the Wii U Menu.",
                  gotMb, totalMb, (unsigned) pc, mins);
     } else {
-        snprintf(prog, sizeof(prog), "%s of %s downloaded (%u%%).", gotMb, totalMb, (unsigned) pc);
+        snprintf(prog, sizeof(prog), "Step 1 of 3: downloading store files... %s of %s (%u%%).",
+                 gotMb, totalMb, (unsigned) pc);
     }
     const char *title = failed ? "The Wii U Eshop could not finish the store setup yet" : "The Wii U Eshop is preparing the store";
     const char *help = failed
@@ -299,7 +331,7 @@ static void store_pack_status_page(char *out, int cap) {
           "<p>Close the eShop and wait on the Wii U Menu. The console tries again automatically and "
           "shows a notification when the store is ready.</p>"
         : "<p>Setup is paused while the eShop is open. Close the eShop and stay on the Wii U Menu. "
-          "The download resumes there, also after a reboot.</p>"
+          "Setup continues there, also after a reboot.</p>"
           "<p>Connect the console to the Internet. The console shows a notification when the store is ready.</p>";
     snprintf(out, (size_t) cap,
              "<!doctype html><html><head><meta charset=\"utf-8\"><title>The Wii U Eshop</title></head>"

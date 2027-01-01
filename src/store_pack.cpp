@@ -80,14 +80,16 @@ static OSThread s_thread __attribute__((aligned(16)));
 static uint8_t *s_stack = nullptr;
 static volatile bool s_run = false, s_started = false, s_paused = false, s_busy = false, s_ready = false;
 static volatile bool s_failed = false;
-static volatile uint32_t s_got = 0, s_percent = 0, s_etaSec = 0;
-static volatile int s_stage = 0; // 1 = downloading/verifying, 2 = finishing setup, 3 = ready
+static volatile uint32_t s_got = 0, s_etaSec = 0;
+static volatile int s_phase = STORE_PACK_PHASE_IDLE;
+static volatile uint32_t s_phaseDone = 0, s_phaseTotal = 0, s_phasePct = 0;
 static OSTime s_attemptT0 = 0;
 static uint32_t s_attemptGot0 = 0;
 static NotificationModuleHandle s_note = 0;
 static bool s_noteOn = false;
 static OSTime s_noteT = 0;
-static uint32_t s_notePc = 0xFFFFFFFFu, s_noteMin = 0xFFFFFFFFu;
+static int s_notePhase = -1;
+static uint32_t s_notePc = 0xFFFFFFFFu, s_noteMin = 0xFFFFFFFFu, s_noteDone = 0xFFFFFFFFu;
 
 static bool keep_going() { return s_run && !s_paused; }
 
@@ -102,30 +104,41 @@ static void wait_ms(uint32_t ms) {
 // ---------------------------------------------------------------------------
 // Setup progress and live notification (shared plugin memory)
 // ---------------------------------------------------------------------------
+static void phase_set(int phase, uint32_t done, uint32_t total) {
+    if (total == 0) total = 1;
+    if (done > total) done = total;
+    __atomic_store_n(&s_phase, phase, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_phaseDone, done, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_phaseTotal, total, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_phasePct, (uint32_t) ((uint64_t) done * 100ull / total), __ATOMIC_SEQ_CST);
+}
+
 static void progress_set(uint32_t got) {
     const uint32_t total = (uint32_t) STORE_PACK_SIZE;
     if (got > total) got = total;
     __atomic_store_n(&s_got, got, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&s_percent, (uint32_t) ((uint64_t) got * 100ull / total), __ATOMIC_SEQ_CST);
+    phase_set(STORE_PACK_PHASE_DOWNLOAD, got, total);
 }
 
 static void progress_ready() {
-    progress_set((uint32_t) STORE_PACK_SIZE);
+    __atomic_store_n(&s_got, (uint32_t) STORE_PACK_SIZE, __ATOMIC_SEQ_CST);
     __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&s_stage, 3, __ATOMIC_SEQ_CST);
+    phase_set(STORE_PACK_PHASE_READY, 1, 1);
 }
 
 static void progress_clear() {
-    progress_set(0);
+    __atomic_store_n(&s_got, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&s_stage, 1, __ATOMIC_SEQ_CST);
+    phase_set(STORE_PACK_PHASE_IDLE, 0, 1);
 }
 
 static void note_forget() {
     s_noteOn = false;
     s_note = 0;
+    s_notePhase = -1;
     s_notePc = 0xFFFFFFFFu;
     s_noteMin = 0xFFFFFFFFu;
+    s_noteDone = 0xFFFFFFFFu;
 }
 
 static void note_show(const char *text) {
@@ -143,27 +156,46 @@ static void note_show(const char *text) {
 
 static void note_update(bool force) {
     if (s_paused || !s_run) return;
-    const uint32_t pc = s_percent;
-    const uint32_t mins = s_etaSec ? (s_etaSec + 59) / 60 : 0;
+    const int phase = s_phase;
+    const uint32_t pc = s_phasePct;
+    const uint32_t done = s_phaseDone;
+    const bool hasEta = phase == STORE_PACK_PHASE_DOWNLOAD || phase == STORE_PACK_PHASE_UNPACK;
+    const uint32_t mins = hasEta && s_etaSec ? (s_etaSec + 59) / 60 : 0;
     OSTime now = OSGetTime();
-    if (!force && pc == s_notePc && mins == s_noteMin) return;
+    if (!force && phase == s_notePhase && pc == s_notePc && mins == s_noteMin && done == s_noteDone) return;
     if (!force && s_noteT != 0 && OSTicksToMilliseconds(now - s_noteT) < 1000) return;
     char t[192];
-    if (s_stage >= 2) snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_FINISH));
-    else if (mins > 0) snprintf(t, sizeof(t), tr(STR_NOTE_STORE_PROGRESS), (unsigned) pc, (unsigned) mins);
-    else snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_START));
+    if (phase == STORE_PACK_PHASE_FINISH || phase == STORE_PACK_PHASE_READY)
+        snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_FINISH));
+    else if (phase == STORE_PACK_PHASE_CHECK)
+        snprintf(t, sizeof(t), tr(STR_NOTE_STORE_CHECK), (unsigned) pc);
+    else if (phase == STORE_PACK_PHASE_UNPACK && mins > 0)
+        snprintf(t, sizeof(t), tr(STR_NOTE_STORE_UNPACK_ETA), (unsigned) pc, (unsigned) done, (unsigned) s_phaseTotal,
+                 (unsigned) mins);
+    else if (phase == STORE_PACK_PHASE_UNPACK)
+        snprintf(t, sizeof(t), tr(STR_NOTE_STORE_UNPACK), (unsigned) pc, (unsigned) done, (unsigned) s_phaseTotal);
+    else if (phase == STORE_PACK_PHASE_DOWNLOAD && mins > 0)
+        snprintf(t, sizeof(t), tr(STR_NOTE_STORE_PROGRESS), (unsigned) pc, (unsigned) mins);
+    else if (phase == STORE_PACK_PHASE_DOWNLOAD)
+        snprintf(t, sizeof(t), tr(STR_NOTE_STORE_DOWNLOAD), (unsigned) pc);
+    else
+        snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_START));
     note_show(t);
     s_noteT = now;
+    s_notePhase = phase;
     s_notePc = pc;
     s_noteMin = mins;
+    s_noteDone = done;
 }
 
 static void note_failed() {
     char t[192];
     snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_FAILED));
     s_noteT = OSGetTime();
+    s_notePhase = -1;
     s_notePc = 0xFFFFFFFFu;
     s_noteMin = 0xFFFFFFFFu;
+    s_noteDone = 0xFFFFFFFFu;
     note_show(t);
 }
 
@@ -178,9 +210,18 @@ static void note_finish() {
 // even if the eShop stays on its own loading screen.
 static void note_paused() {
     char t[192];
-    const uint32_t mins = s_etaSec ? (s_etaSec + 59) / 60 : 0;
-    if (mins > 0) snprintf(t, sizeof(t), tr(STR_NOTE_STORE_PAUSED), (unsigned) s_percent, (unsigned) mins);
-    else snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_PAUSED_PLAIN));
+    const int phase = s_phase;
+    if (phase == STORE_PACK_PHASE_CHECK) {
+        snprintf(t, sizeof(t), tr(STR_NOTE_STORE_PAUSED_CHECK), (unsigned) s_phasePct);
+    } else if (phase == STORE_PACK_PHASE_UNPACK) {
+        snprintf(t, sizeof(t), tr(STR_NOTE_STORE_PAUSED_UNPACK), (unsigned) s_phasePct);
+    } else if (phase == STORE_PACK_PHASE_DOWNLOAD && s_etaSec) {
+        const uint32_t mins = (s_etaSec + 59) / 60;
+        if (mins > 0) snprintf(t, sizeof(t), tr(STR_NOTE_STORE_PAUSED), (unsigned) s_phasePct, (unsigned) mins);
+        else snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_PAUSED_PLAIN));
+    } else {
+        snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_PAUSED_PLAIN));
+    }
     NMColor tc{255, 255, 255, 255};
     NMColor bg{32, 32, 32, 235};
     NotificationModule_AddInfoNotificationEx(t, 10.0f, tc, bg, nullptr, nullptr, true);
@@ -209,10 +250,17 @@ static bool sha256_file(const char *path, char out[65], bool *paused) {
     if (paused) *paused = false;
     FILE *f = fopen(path, "rb");
     if (!f) return false;
+    uint32_t total = (uint32_t) STORE_PACK_SIZE;
+    uint32_t size = 0;
+    if (file_size(path, &size) && size > 0) total = size;
+    __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+    phase_set(STORE_PACK_PHASE_CHECK, 0, total);
+    note_update(true);
     Sha256 c;
     sha256_init(c);
     uint8_t buf[8192];
     bool ok = true;
+    uint32_t done = 0, last = 0;
     for (;;) {
         if (!keep_going()) {
             if (paused) *paused = true;
@@ -220,14 +268,25 @@ static bool sha256_file(const char *path, char out[65], bool *paused) {
             break;
         }
         size_t n = fread(buf, 1, sizeof(buf), f);
-        if (n > 0) sha256_update(c, buf, n);
+        if (n > 0) {
+            sha256_update(c, buf, n);
+            done += (uint32_t) n;
+            if (done - last >= 262144u) { // update the check bar about every 256 KiB
+                last = done;
+                phase_set(STORE_PACK_PHASE_CHECK, done, total);
+                note_update(false);
+            }
+        }
         if (n < sizeof(buf)) {
             if (ferror(f)) ok = false;
             break;
         }
     }
     fclose(f);
-    if (ok) sha256_hex(c, out);
+    if (ok) {
+        phase_set(STORE_PACK_PHASE_CHECK, total, total);
+        sha256_hex(c, out);
+    }
     return ok;
 }
 
@@ -285,6 +344,11 @@ static bool extract_pack(bool *paused) {
     uint8_t tmp[8192];
     s_lastDir[0] = '\0';
     int count = 0;
+    const uint32_t totalFiles = (uint32_t) STORE_PACK_FILES;
+    __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+    phase_set(STORE_PACK_PHASE_UNPACK, 0, totalFiles);
+    note_update(true);
+    OSTime t0 = OSGetTime();
     while (ok) {
         if (!keep_going()) {
             if (paused) *paused = true;
@@ -355,6 +419,21 @@ static bool extract_pack(bool *paused) {
             break;
         }
         count++;
+        const uint32_t done = (uint32_t) count;
+        if (done == totalFiles) {
+            __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+        } else if (done >= 16) { // estimate from the average unpack speed
+            const uint64_t ms = OSTicksToMilliseconds(OSGetTime() - t0);
+            if (ms >= 1000) {
+                const uint64_t remain = totalFiles > done ? totalFiles - done : 0;
+                uint64_t eta = remain * (ms / 1000) / done;
+                if (eta > 0) eta++;
+                if (eta > 86400) eta = 86400;
+                __atomic_store_n(&s_etaSec, (uint32_t) eta, __ATOMIC_SEQ_CST);
+            }
+        }
+        phase_set(STORE_PACK_PHASE_UNPACK, done, totalFiles);
+        note_update(false);
     }
     fclose(in);
     if (ok && count != STORE_PACK_FILES) ok = false;
@@ -364,6 +443,9 @@ static bool extract_pack(bool *paused) {
 // Returns 1 = ready, 0 = paused (try again when foreground returns), -1 = retry later.
 static int finish_setup() {
     if (!keep_going()) return 0;
+    __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+    phase_set(STORE_PACK_PHASE_FINISH, 1, 1);
+    note_update(true);
     if (!write_marker()) {
         diag("store-pack: cannot write marker");
         return -1;
@@ -398,10 +480,6 @@ static int setup_once() {
     uint32_t packSize = 0;
     if (file_size(PACK_FILE_FS, &packSize)) {
         if (packSize == (uint32_t) STORE_PACK_SIZE) {
-            __atomic_store_n(&s_stage, 2, __ATOMIC_SEQ_CST);
-            progress_set((uint32_t) STORE_PACK_SIZE);
-            __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
-            note_update(true);
             bool hashOk = __atomic_load_n(&s_packVerified, __ATOMIC_SEQ_CST);
             if (!hashOk) {
                 bool paused = false;
@@ -426,12 +504,9 @@ static int setup_once() {
 
     if (!keep_going()) return 0;
     uint32_t partSize = 0;
-    if (file_size(PACK_PART_FS, &partSize)) {
+    if (!file_size(PACK_PART_FS, &partSize)) partSize = 0;
+    if (partSize >= (uint32_t) STORE_PACK_SIZE) {
         if (partSize == (uint32_t) STORE_PACK_SIZE) {
-            __atomic_store_n(&s_stage, 2, __ATOMIC_SEQ_CST);
-            progress_set((uint32_t) STORE_PACK_SIZE);
-            __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
-            note_update(true);
             bool paused = false;
             bool hashOk = sha256_matches(PACK_PART_FS, &paused);
             if (paused) return 0;
@@ -451,13 +526,14 @@ static int setup_once() {
                 return -1;
             }
         }
+        // A full-size file that failed the check, or a file that is too big,
+        // cannot be resumed. A smaller .part file stays for Range resume.
         remove(PACK_PART_FS);
         partSize = 0;
         progress_clear();
     }
 
     if (!keep_going()) return 0;
-    __atomic_store_n(&s_stage, 1, __ATOMIC_SEQ_CST);
     s_attemptT0 = OSGetTime();
     s_attemptGot0 = partSize;
     progress_set(partSize);
@@ -486,8 +562,6 @@ static int setup_once() {
     }
     progress_set((uint32_t) STORE_PACK_SIZE);
     __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&s_stage, 2, __ATOMIC_SEQ_CST);
-    note_update(true);
     if (!keep_going()) return 0;
     bool hashPaused = false;
     bool hashOk = sha256_matches(PACK_PART_FS, &hashPaused);
@@ -561,8 +635,8 @@ void store_pack_start() {
     s_attemptT0 = 0;
     s_attemptGot0 = part;
     __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&s_stage, 1, __ATOMIC_SEQ_CST);
-    progress_set(part);
+    if (part > 0) progress_set(part); // resumes: show download progress at once
+    else progress_clear();
     note_forget();
     if (!s_stack) s_stack = (uint8_t *) memalign(16, PACK_STACK_SIZE);
     if (!s_stack) return;
@@ -621,10 +695,22 @@ uint32_t store_pack_total_bytes() {
     return (uint32_t) STORE_PACK_SIZE;
 }
 
-uint32_t store_pack_percent() {
-    return __atomic_load_n(&s_percent, __ATOMIC_SEQ_CST);
-}
-
 uint32_t store_pack_eta_seconds() {
     return __atomic_load_n(&s_etaSec, __ATOMIC_SEQ_CST);
+}
+
+int store_pack_phase() {
+    return __atomic_load_n(&s_phase, __ATOMIC_SEQ_CST);
+}
+
+uint32_t store_pack_phase_done() {
+    return __atomic_load_n(&s_phaseDone, __ATOMIC_SEQ_CST);
+}
+
+uint32_t store_pack_phase_total() {
+    return __atomic_load_n(&s_phaseTotal, __ATOMIC_SEQ_CST);
+}
+
+uint32_t store_pack_phase_percent() {
+    return __atomic_load_n(&s_phasePct, __ATOMIC_SEQ_CST);
 }

@@ -230,6 +230,16 @@ static const char *const STRINGS[STR_COUNT][LANG_COUNT] = {
         "The Wii U Eshop: winkel wordt voorbereid. Blijf in het Wii U-menu.",
         "The Wii U Eshop: ストアを準備中です。Wii Uメニューのままにしてください。"
     },
+    [STR_NOTE_STORE_DOWNLOAD] = {
+        "The Wii U Eshop: descargando archivos %u%%",
+        "The Wii U Eshop: downloading files %u%%",
+        "The Wii U Eshop : téléchargement des fichiers %u%%",
+        "The Wii U Eshop: Dateien werden heruntergeladen %u%%",
+        "The Wii U Eshop: scaricamento file %u%%",
+        "The Wii U Eshop: a transferir ficheiros %u%%",
+        "The Wii U Eshop: bestanden downloaden %u%%",
+        "The Wii U Eshop: ファイルをダウンロード中 %u%%"
+    },
     [STR_NOTE_STORE_PROGRESS] = {
         "The Wii U Eshop: tienda %u%%, quedan unos %u min",
         "The Wii U Eshop: store setup %u%%, about %u min left",
@@ -239,6 +249,36 @@ static const char *const STRINGS[STR_COUNT][LANG_COUNT] = {
         "The Wii U Eshop: loja %u%%, faltam cerca de %u min",
         "The Wii U Eshop: winkel %u%%, nog circa %u min",
         "The Wii U Eshop: ストア準備 %u%%、残り約%u分"
+    },
+    [STR_NOTE_STORE_CHECK] = {
+        "The Wii U Eshop: comprobando la descarga %u%%",
+        "The Wii U Eshop: checking download %u%%",
+        "The Wii U Eshop : vérification du téléchargement %u%%",
+        "The Wii U Eshop: Download wird geprüft %u%%",
+        "The Wii U Eshop: controllo del download %u%%",
+        "The Wii U Eshop: a verificar a transferência %u%%",
+        "The Wii U Eshop: download wordt gecontroleerd %u%%",
+        "The Wii U Eshop: ダウンロードを確認中 %u%%"
+    },
+    [STR_NOTE_STORE_UNPACK] = {
+        "The Wii U Eshop: descomprimiendo archivos %u%% (%u de %u)",
+        "The Wii U Eshop: unpacking files %u%% (%u of %u)",
+        "The Wii U Eshop : extraction des fichiers %u%% (%u sur %u)",
+        "The Wii U Eshop: Dateien werden entpackt %u%% (%u von %u)",
+        "The Wii U Eshop: estrazione file %u%% (%u di %u)",
+        "The Wii U Eshop: a extrair ficheiros %u%% (%u de %u)",
+        "The Wii U Eshop: bestanden uitpakken %u%% (%u van %u)",
+        "The Wii U Eshop: ファイルを展開中 %u%%（%u/%u）"
+    },
+    [STR_NOTE_STORE_UNPACK_ETA] = {
+        "The Wii U Eshop: descomprimiendo archivos %u%% (%u de %u), quedan unos %u min",
+        "The Wii U Eshop: unpacking files %u%% (%u of %u), about %u min left",
+        "The Wii U Eshop : extraction des fichiers %u%% (%u sur %u), encore %u min environ",
+        "The Wii U Eshop: Dateien werden entpackt %u%% (%u von %u), noch ca. %u Min.",
+        "The Wii U Eshop: estrazione file %u%% (%u di %u), mancano circa %u min",
+        "The Wii U Eshop: a extrair ficheiros %u%% (%u de %u), faltam cerca de %u min",
+        "The Wii U Eshop: bestanden uitpakken %u%% (%u van %u), nog circa %u min",
+        "The Wii U Eshop: ファイルを展開中 %u%%（%u/%u）、残り約%u分"
     },
     [STR_NOTE_STORE_FINISH] = {
         "The Wii U Eshop: terminando la preparación de la tienda...",
@@ -269,6 +309,26 @@ static const char *const STRINGS[STR_COUNT][LANG_COUNT] = {
         "The Wii U Eshop: preparação em pausa. Volte ao menu da Wii U para concluir.",
         "The Wii U Eshop: voorbereiding gepauzeerd. Ga terug naar het Wii U-menu om verder te gaan.",
         "The Wii U Eshop: 準備を一時停止中です。続けるにはWii Uメニューに戻ってください。"
+    },
+    [STR_NOTE_STORE_PAUSED_CHECK] = {
+        "The Wii U Eshop: preparación en pausa al comprobar la descarga (%u%%). Vuelve al menú de Wii U.",
+        "The Wii U Eshop: setup paused while checking the download (%u%%). Return to the Wii U Menu.",
+        "The Wii U Eshop : préparation en pause pendant la vérification du téléchargement (%u%%). Revenez au menu Wii U.",
+        "The Wii U Eshop: Einrichtung pausiert beim Prüfen des Downloads (%u%%). Kehren Sie ins Wii U-Menü zurück.",
+        "The Wii U Eshop: preparazione in pausa durante il controllo del download (%u%%). Torna al menu Wii U.",
+        "The Wii U Eshop: preparação em pausa ao verificar a transferência (%u%%). Volte ao menu da Wii U.",
+        "The Wii U Eshop: voorbereiding gepauzeerd bij het controleren van de download (%u%%). Ga terug naar het Wii U-menu.",
+        "The Wii U Eshop: ダウンロード確認中に準備を一時停止しました（%u%%）。Wii Uメニューに戻ってください。"
+    },
+    [STR_NOTE_STORE_PAUSED_UNPACK] = {
+        "The Wii U Eshop: preparación en pausa al descomprimir archivos (%u%%). Vuelve al menú de Wii U.",
+        "The Wii U Eshop: setup paused while unpacking files (%u%%). Return to the Wii U Menu.",
+        "The Wii U Eshop : préparation en pause pendant l'extraction des fichiers (%u%%). Revenez au menu Wii U.",
+        "The Wii U Eshop: Einrichtung pausiert beim Entpacken der Dateien (%u%%). Kehren Sie ins Wii U-Menü zurück.",
+        "The Wii U Eshop: preparazione in pausa durante l'estrazione dei file (%u%%). Torna al menu Wii U.",
+        "The Wii U Eshop: preparação em pausa ao extrair ficheiros (%u%%). Volte ao menu da Wii U.",
+        "The Wii U Eshop: voorbereiding gepauzeerd bij het uitpakken van bestanden (%u%%). Ga terug naar het Wii U-menu.",
+        "The Wii U Eshop: ファイル展開中に準備を一時停止しました（%u%%）。Wii Uメニューに戻ってください。"
     },
     [STR_NOTE_STORE_FAILED] = {
         "The Wii U Eshop: falló la preparación. Comprueba Internet y el espacio en la SD. Reintentando.",
