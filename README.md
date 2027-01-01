@@ -3,7 +3,7 @@ Just for U. No account needed.
 
 See the announcement video below.
 
-[![Watch the video](https://img.youtube.com/vi/pVt5S4BJmugY/maxresdefault.jpg)](https://www.youtube.com/watch?v=pVt5S4BJmugY)
+[![Watch the video](https://img.youtube.com/vi/Vt5S4BJmugY/maxresdefault.jpg)](https://www.youtube.com/watch?v=Vt5S4BJmugY)
 
 ## Key features
 * Looks very similar to the original eShop
