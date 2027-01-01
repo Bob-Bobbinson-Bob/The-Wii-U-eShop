@@ -313,7 +313,7 @@ static void close_tls(Tls *t, Conn *c) {
 }
 
 int https_download_file(const char *host, const char *path, const char *destPath, uint32_t resumeFrom, uint32_t maxSize,
-                        KeepGoing keepGoing, int *httpStatus, int *detail) {
+                        KeepGoing keepGoing, DownloadProgress onProgress, void *progressCtx, int *httpStatus, int *detail) {
     if (httpStatus) *httpStatus = 0;
     if (detail) *detail = 0;
     const int HOST_CAP = 128, PATH_CAP = 6144, REQ_CAP = 7168, HDR_CAP = 16384, BUF_CAP = 8192;
@@ -454,6 +454,8 @@ int https_download_file(const char *host, const char *path, const char *destPath
                 }
             }
             unsigned long long bodyGot = have > 0 ? (unsigned long long) have : 0;
+            unsigned long long lastReport = total;
+            if (onProgress && !tooBig) onProgress((uint32_t) total, progressCtx);
             while (ioOk && !tooBig && !paused) {
                 if (!keepGoing()) {
                     paused = true;
@@ -471,6 +473,10 @@ int https_download_file(const char *host, const char *path, const char *destPath
                     }
                     total += (unsigned long long) r;
                     bodyGot += (unsigned long long) r;
+                    if (onProgress && total - lastReport >= 16384ull) {
+                        onProgress((uint32_t) total, progressCtx);
+                        lastReport = total;
+                    }
                     continue;
                 }
                 if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
@@ -483,6 +489,7 @@ int https_download_file(const char *host, const char *path, const char *destPath
                 ioOk = false;
                 break;
             }
+            if (onProgress && !tooBig && total != lastReport) onProgress((uint32_t) total, progressCtx);
             bool flushOk = fflush(out) == 0;
             fclose(out);
             close_tls(t, &c);

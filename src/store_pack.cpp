@@ -80,15 +80,129 @@ static OSThread s_thread __attribute__((aligned(16)));
 static uint8_t *s_stack = nullptr;
 static volatile bool s_run = false, s_started = false, s_paused = false, s_busy = false, s_ready = false;
 static volatile bool s_failed = false;
+static volatile uint32_t s_got = 0, s_percent = 0, s_etaSec = 0;
+static volatile int s_stage = 0; // 1 = downloading/verifying, 2 = finishing setup, 3 = ready
+static OSTime s_attemptT0 = 0;
+static uint32_t s_attemptGot0 = 0;
+static NotificationModuleHandle s_note = 0;
+static bool s_noteOn = false;
+static OSTime s_noteT = 0;
+static uint32_t s_notePc = 0xFFFFFFFFu, s_noteMin = 0xFFFFFFFFu;
 
 static bool keep_going() { return s_run && !s_paused; }
 
 static void wait_ms(uint32_t ms) {
     uint32_t waited = 0;
-    while (s_run && waited < ms) {
+    while (s_run && !s_paused && waited < ms) { // an applet taking the screen ends the wait
         OSSleepTicks(OSMillisecondsToTicks(100));
         waited += 100;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Setup progress and live notification (shared plugin memory)
+// ---------------------------------------------------------------------------
+static void progress_set(uint32_t got) {
+    const uint32_t total = (uint32_t) STORE_PACK_SIZE;
+    if (got > total) got = total;
+    __atomic_store_n(&s_got, got, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_percent, (uint32_t) ((uint64_t) got * 100ull / total), __ATOMIC_SEQ_CST);
+}
+
+static void progress_ready() {
+    progress_set((uint32_t) STORE_PACK_SIZE);
+    __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_stage, 3, __ATOMIC_SEQ_CST);
+}
+
+static void progress_clear() {
+    progress_set(0);
+    __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_stage, 1, __ATOMIC_SEQ_CST);
+}
+
+static void note_forget() {
+    s_noteOn = false;
+    s_note = 0;
+    s_notePc = 0xFFFFFFFFu;
+    s_noteMin = 0xFFFFFFFFu;
+}
+
+static void note_show(const char *text) {
+    if (!text || !text[0]) return;
+    if (!s_noteOn) {
+        s_note = 0;
+        if (NotificationModule_AddDynamicNotification(text, &s_note) == NOTIFICATION_MODULE_RESULT_SUCCESS) s_noteOn = true;
+    } else if (NotificationModule_UpdateDynamicNotificationText(s_note, text) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
+        // The eShop (or another app) took the foreground and removed the notification.
+        s_noteOn = false;
+        s_note = 0;
+        if (NotificationModule_AddDynamicNotification(text, &s_note) == NOTIFICATION_MODULE_RESULT_SUCCESS) s_noteOn = true;
+    }
+}
+
+static void note_update(bool force) {
+    if (s_paused || !s_run) return;
+    const uint32_t pc = s_percent;
+    const uint32_t mins = s_etaSec ? (s_etaSec + 59) / 60 : 0;
+    OSTime now = OSGetTime();
+    if (!force && pc == s_notePc && mins == s_noteMin) return;
+    if (!force && s_noteT != 0 && OSTicksToMilliseconds(now - s_noteT) < 1000) return;
+    char t[192];
+    if (s_stage >= 2) snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_FINISH));
+    else if (mins > 0) snprintf(t, sizeof(t), tr(STR_NOTE_STORE_PROGRESS), (unsigned) pc, (unsigned) mins);
+    else snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_START));
+    note_show(t);
+    s_noteT = now;
+    s_notePc = pc;
+    s_noteMin = mins;
+}
+
+static void note_failed() {
+    char t[192];
+    snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_FAILED));
+    s_noteT = OSGetTime();
+    s_notePc = 0xFFFFFFFFu;
+    s_noteMin = 0xFFFFFFFFu;
+    note_show(t);
+}
+
+static void note_finish() {
+    if (!s_noteOn) return;
+    NotificationModule_FinishDynamicNotification(s_note, 0.2f);
+    s_noteOn = false;
+    s_note = 0;
+}
+
+// Shown when another applet takes the screen: held until it can be shown, so the user sees it
+// even if the eShop stays on its own loading screen.
+static void note_paused() {
+    char t[192];
+    const uint32_t mins = s_etaSec ? (s_etaSec + 59) / 60 : 0;
+    if (mins > 0) snprintf(t, sizeof(t), tr(STR_NOTE_STORE_PAUSED), (unsigned) s_percent, (unsigned) mins);
+    else snprintf(t, sizeof(t), "%s", tr(STR_NOTE_STORE_PAUSED_PLAIN));
+    NMColor tc{255, 255, 255, 255};
+    NMColor bg{32, 32, 32, 235};
+    NotificationModule_AddInfoNotificationEx(t, 10.0f, tc, bg, nullptr, nullptr, true);
+}
+
+static void pack_progress_cb(uint32_t got, void *) {
+    progress_set(got);
+    if (got < s_attemptGot0) { // the server sent the file from the start again
+        s_attemptGot0 = 0;
+        s_attemptT0 = OSGetTime();
+    }
+    const uint32_t total = (uint32_t) STORE_PACK_SIZE;
+    const uint32_t db = got > s_attemptGot0 ? got - s_attemptGot0 : 0;
+    const uint64_t ms = s_attemptT0 ? OSTicksToMilliseconds(OSGetTime() - s_attemptT0) : 0;
+    if (db >= 32768 && ms >= 1000) {
+        const uint64_t remain = total > got ? total - got : 0;
+        uint64_t eta = remain * (ms / 1000) / db;
+        if (eta > 0) eta++;
+        if (eta > 86400) eta = 86400;
+        __atomic_store_n(&s_etaSec, (uint32_t) eta, __ATOMIC_SEQ_CST);
+    }
+    note_update(false);
 }
 
 static bool sha256_file(const char *path, char out[65], bool *paused) {
@@ -257,7 +371,9 @@ static int finish_setup() {
     remove(PACK_FILE_FS);
     remove(PACK_PART_FS);
     __atomic_store_n(&s_failed, false, __ATOMIC_SEQ_CST);
+    progress_ready();
     __atomic_store_n(&s_ready, true, __ATOMIC_SEQ_CST);
+    note_finish();
     NotificationModule_AddInfoNotification(tr(STR_NOTE_STORE_READY));
     diag("store-pack: ready (%u files)", (unsigned) STORE_PACK_FILES);
     return 1;
@@ -268,9 +384,11 @@ static volatile bool s_packVerified = false;
 static int setup_once() {
     if (marker_matches()) {
         __atomic_store_n(&s_failed, false, __ATOMIC_SEQ_CST);
+        progress_ready();
         __atomic_store_n(&s_ready, true, __ATOMIC_SEQ_CST);
         return 1;
     }
+    __atomic_store_n(&s_failed, false, __ATOMIC_SEQ_CST); // a new attempt: the page shows progress again
 
     mkdir("fs:/vol/external01/wiiu", 0777);
     mkdir(PACK_BASE_FS, 0777);
@@ -280,6 +398,10 @@ static int setup_once() {
     uint32_t packSize = 0;
     if (file_size(PACK_FILE_FS, &packSize)) {
         if (packSize == (uint32_t) STORE_PACK_SIZE) {
+            __atomic_store_n(&s_stage, 2, __ATOMIC_SEQ_CST);
+            progress_set((uint32_t) STORE_PACK_SIZE);
+            __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+            note_update(true);
             bool hashOk = __atomic_load_n(&s_packVerified, __ATOMIC_SEQ_CST);
             if (!hashOk) {
                 bool paused = false;
@@ -299,12 +421,17 @@ static int setup_once() {
         }
         __atomic_store_n(&s_packVerified, false, __ATOMIC_SEQ_CST);
         remove(PACK_FILE_FS);
+        progress_clear();
     }
 
     if (!keep_going()) return 0;
     uint32_t partSize = 0;
     if (file_size(PACK_PART_FS, &partSize)) {
         if (partSize == (uint32_t) STORE_PACK_SIZE) {
+            __atomic_store_n(&s_stage, 2, __ATOMIC_SEQ_CST);
+            progress_set((uint32_t) STORE_PACK_SIZE);
+            __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+            note_update(true);
             bool paused = false;
             bool hashOk = sha256_matches(PACK_PART_FS, &paused);
             if (paused) return 0;
@@ -326,24 +453,41 @@ static int setup_once() {
         }
         remove(PACK_PART_FS);
         partSize = 0;
+        progress_clear();
     }
 
     if (!keep_going()) return 0;
+    __atomic_store_n(&s_stage, 1, __ATOMIC_SEQ_CST);
+    s_attemptT0 = OSGetTime();
+    s_attemptGot0 = partSize;
+    progress_set(partSize);
+    __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+    note_update(true);
     int status = 0, detail = 0;
     int r = https_download_file(STORE_PACK_HOST, STORE_PACK_PATH, PACK_PART_FS, partSize, (uint32_t) STORE_PACK_SIZE,
-                                keep_going, &status, &detail);
+                                keep_going, pack_progress_cb, nullptr, &status, &detail);
     if (r == HTTPS_FILE_PAUSED) return 0;
     if (r != HTTPS_FILE_OK) {
         // A partial file from an older/different pack can make the server reject the Range request.
-        if (partSize > 0 && (status == 416 || r == HTTPS_FILE_TOO_BIG)) remove(PACK_PART_FS);
+        if (partSize > 0 && (status == 416 || r == HTTPS_FILE_TOO_BIG)) {
+            remove(PACK_PART_FS);
+            progress_clear();
+        }
         diag("store-pack: download failed (%d, HTTP %d, detail %d)", r, status, detail);
         return -1;
     }
     uint32_t got = 0;
     if (!file_size(PACK_PART_FS, &got) || got != (uint32_t) STORE_PACK_SIZE) {
+        if (got > 0 && got < (uint32_t) STORE_PACK_SIZE) progress_set(got);
+        else progress_clear();
+        __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
         diag("store-pack: size mismatch (%u of %llu bytes)", got, (unsigned long long) STORE_PACK_SIZE);
         return -1;
     }
+    progress_set((uint32_t) STORE_PACK_SIZE);
+    __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_stage, 2, __ATOMIC_SEQ_CST);
+    note_update(true);
     if (!keep_going()) return 0;
     bool hashPaused = false;
     bool hashOk = sha256_matches(PACK_PART_FS, &hashPaused);
@@ -351,6 +495,7 @@ static int setup_once() {
     if (!hashOk) {
         diag("store-pack: SHA-256 mismatch after download");
         remove(PACK_PART_FS);
+        progress_clear();
         return -1;
     }
     if (!keep_going()) return 0;
@@ -391,6 +536,7 @@ static int store_pack_main(int, const char **) {
             continue;
         }
         __atomic_store_n(&s_failed, true, __ATOMIC_SEQ_CST);
+        note_failed();
         tries++;
         wait_ms(tries < 4 ? 15000 : 60000);
     }
@@ -405,10 +551,19 @@ void store_pack_start() {
         remove(PACK_FILE_FS);
         remove(PACK_PART_FS);
         __atomic_store_n(&s_failed, false, __ATOMIC_SEQ_CST);
+        progress_ready();
         __atomic_store_n(&s_ready, true, __ATOMIC_SEQ_CST);
         return;
     }
     if (s_started) return;
+    uint32_t part = 0;
+    if (!file_size(PACK_PART_FS, &part) || part > (uint32_t) STORE_PACK_SIZE) part = 0;
+    s_attemptT0 = 0;
+    s_attemptGot0 = part;
+    __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_stage, 1, __ATOMIC_SEQ_CST);
+    progress_set(part);
+    note_forget();
     if (!s_stack) s_stack = (uint8_t *) memalign(16, PACK_STACK_SIZE);
     if (!s_stack) return;
     s_run = true;
@@ -421,6 +576,7 @@ void store_pack_start() {
     OSSetThreadName(&s_thread, "The Wii U Eshop store pack");
     s_started = true;
     OSResumeThread(&s_thread);
+    note_update(true); // show the setup notice as soon as the Menu is ready
 }
 
 void store_pack_stop() {
@@ -429,15 +585,24 @@ void store_pack_stop() {
     int r;
     OSJoinThread(&s_thread, &r);
     s_started = false;
+    note_forget();
 }
 
 void store_pack_pause(bool paused) {
+    bool was = __atomic_load_n(&s_paused, __ATOMIC_SEQ_CST);
     __atomic_store_n(&s_paused, paused, __ATOMIC_SEQ_CST);
-    if (!paused) return;
-    // Let an in-flight download/extract observe the pause before the applet takes the SD card.
-    OSTime start = OSGetTime();
-    while (__atomic_load_n(&s_busy, __ATOMIC_SEQ_CST) && OSTicksToMilliseconds(OSGetTime() - start) < 1000)
-        OSSleepTicks(OSMillisecondsToTicks(10));
+    if (paused) {
+        if (!was && s_started && !__atomic_load_n(&s_ready, __ATOMIC_SEQ_CST)) {
+            note_forget();
+            note_paused(); // held until the new applet can show it
+        }
+        // Let an in-flight download/extract observe the pause before the applet takes the SD card.
+        OSTime start = OSGetTime();
+        while (__atomic_load_n(&s_busy, __ATOMIC_SEQ_CST) && OSTicksToMilliseconds(OSGetTime() - start) < 1000)
+            OSSleepTicks(OSMillisecondsToTicks(10));
+    } else if (was) {
+        note_forget();
+    }
 }
 
 bool store_pack_ready() {
@@ -446,4 +611,20 @@ bool store_pack_ready() {
 
 bool store_pack_failed() {
     return __atomic_load_n(&s_failed, __ATOMIC_SEQ_CST);
+}
+
+uint32_t store_pack_got_bytes() {
+    return __atomic_load_n(&s_got, __ATOMIC_SEQ_CST);
+}
+
+uint32_t store_pack_total_bytes() {
+    return (uint32_t) STORE_PACK_SIZE;
+}
+
+uint32_t store_pack_percent() {
+    return __atomic_load_n(&s_percent, __ATOMIC_SEQ_CST);
+}
+
+uint32_t store_pack_eta_seconds() {
+    return __atomic_load_n(&s_etaSec, __ATOMIC_SEQ_CST);
 }

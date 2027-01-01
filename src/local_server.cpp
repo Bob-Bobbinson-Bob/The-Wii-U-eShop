@@ -263,6 +263,54 @@ static void web_send_sd(int c, const char *path, bool cache) {
 
 static int hexv(char ch);
 
+static void store_pack_mb(uint32_t bytes, char *out, size_t cap) {
+    unsigned long long tenths = ((unsigned long long) bytes * 10ull + 524288ull) / 1048576ull;
+    snprintf(out, cap, "%llu.%llu MB", tenths / 10ull, tenths % 10ull);
+}
+
+// The eShop page shown until the store files are ready. It reads live progress and time left
+// from the Menu process through shared plugin memory, so the wait and the pause are clear.
+static void store_pack_status_page(char *out, int cap) {
+    bool failed = store_pack_failed();
+    uint32_t got = store_pack_got_bytes();
+    uint32_t total = store_pack_total_bytes();
+    uint32_t pc = store_pack_percent();
+    uint32_t eta = store_pack_eta_seconds();
+    if (total == 0) total = 1;
+    if (pc > 100) pc = 100;
+    char gotMb[24], totalMb[24], prog[240];
+    store_pack_mb(got, gotMb, sizeof(gotMb));
+    store_pack_mb(total, totalMb, sizeof(totalMb));
+    if (pc >= 100) {
+        snprintf(prog, sizeof(prog), "All store files are downloaded. Finishing the store setup...");
+    } else if (got == 0) {
+        snprintf(prog, sizeof(prog), "No store files are downloaded yet.");
+    } else if (eta > 0) {
+        unsigned mins = (eta + 59) / 60;
+        snprintf(prog, sizeof(prog), "%s of %s downloaded (%u%%). About %u min left on the Wii U Menu.",
+                 gotMb, totalMb, (unsigned) pc, mins);
+    } else {
+        snprintf(prog, sizeof(prog), "%s of %s downloaded (%u%%).", gotMb, totalMb, (unsigned) pc);
+    }
+    const char *title = failed ? "The Wii U Eshop could not finish the store setup yet" : "The Wii U Eshop is preparing the store";
+    const char *help = failed
+        ? "<p>Check that the console is connected to the Internet and that the SD card has at least "
+          "350 MB free.</p>"
+          "<p>Close the eShop and wait on the Wii U Menu. The console tries again automatically and "
+          "shows a notification when the store is ready.</p>"
+        : "<p>Setup is paused while the eShop is open. Close the eShop and stay on the Wii U Menu. "
+          "The download resumes there, also after a reboot.</p>"
+          "<p>Connect the console to the Internet. The console shows a notification when the store is ready.</p>";
+    snprintf(out, (size_t) cap,
+             "<!doctype html><html><head><meta charset=\"utf-8\"><title>The Wii U Eshop</title></head>"
+             "<body style=\"margin:0;padding:48px;background:#f5f5f5;color:#333;font-family:sans-serif\">"
+             "<h2 style=\"margin:0 0 16px\">%s</h2>"
+             "<div style=\"width:520px;height:18px;background:#ddd;border:1px solid #bbb;margin:0 0 16px\">"
+             "<div style=\"width:%u%%;height:16px;background:#4a90d9\"></div></div>"
+             "<p><b>%s</b></p>%s</body></html>",
+             title, (unsigned) pc, prog, help);
+}
+
 // Answers requests from the built-in store. Returns false for anything it does
 // not know, so the caller can still proxy when a real server is configured.
 static bool web_serve(int c, const char *path, const char *q) {
@@ -307,23 +355,8 @@ static bool web_serve(int c, const char *path, const char *q) {
     bool entry_page = strcmp(path, "/ninja/wood_index.html") == 0 || strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0;
     if (entry_page) {
         if (!store_pack_ready()) {
-            static const char waitingPage[] =
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>The Wii U Eshop</title></head>"
-                "<body style=\"margin:0;padding:48px;background:#f5f5f5;color:#333;font-family:sans-serif\">"
-                "<h2 style=\"margin:0 0 16px\">The Wii U Eshop is preparing the store</h2>"
-                "<p>The console downloads the store files while it is on the Wii U Menu.</p>"
-                "<p>Connect the console to the Internet. Close the eShop and wait on the Wii U Menu. "
-                "Open the eShop again when the download finishes.</p>"
-                "<p>The console shows a notification when the store is ready.</p></body></html>";
-            static const char failedPage[] =
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>The Wii U Eshop</title></head>"
-                "<body style=\"margin:0;padding:48px;background:#f5f5f5;color:#333;font-family:sans-serif\">"
-                "<h2 style=\"margin:0 0 16px\">The Wii U Eshop could not finish the store setup yet</h2>"
-                "<p>Check that the console is connected to the Internet and that the SD card has at least "
-                "350 MB free.</p>"
-                "<p>Close the eShop and wait on the Wii U Menu. The console tries again automatically and "
-                "shows a notification when the store is ready.</p></body></html>";
-            const char *page = store_pack_failed() ? failedPage : waitingPage;
+            char page[2048];
+            store_pack_status_page(page, (int) sizeof(page));
             reply(c, 200, "text/html; charset=utf-8", page, (int) strlen(page));
             return true;
         }

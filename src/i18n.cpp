@@ -220,6 +220,66 @@ static const char *const STRINGS[STR_COUNT][LANG_COUNT] = {
         "The Wii U Eshop: winkelbestanden gereed",
         "The Wii U Eshop: ストアのファイル準備完了"
     },
+    [STR_NOTE_STORE_START] = {
+        "The Wii U Eshop: preparando la tienda. Permanece en el menú de Wii U.",
+        "The Wii U Eshop: setting up the store. Stay on the Wii U Menu.",
+        "The Wii U Eshop : préparation du magasin. Restez sur le menu Wii U.",
+        "The Wii U Eshop: Shop wird vorbereitet. Bleiben Sie im Wii U-Menü.",
+        "The Wii U Eshop: preparazione del negozio. Resta nel menu Wii U.",
+        "The Wii U Eshop: a preparar a loja. Fique no menu da Wii U.",
+        "The Wii U Eshop: winkel wordt voorbereid. Blijf in het Wii U-menu.",
+        "The Wii U Eshop: ストアを準備中です。Wii Uメニューのままにしてください。"
+    },
+    [STR_NOTE_STORE_PROGRESS] = {
+        "The Wii U Eshop: tienda %u%%, quedan unos %u min",
+        "The Wii U Eshop: store setup %u%%, about %u min left",
+        "The Wii U Eshop : magasin %u%%, encore %u min environ",
+        "The Wii U Eshop: Shop %u%%, noch ca. %u Min.",
+        "The Wii U Eshop: negozio %u%%, mancano circa %u min",
+        "The Wii U Eshop: loja %u%%, faltam cerca de %u min",
+        "The Wii U Eshop: winkel %u%%, nog circa %u min",
+        "The Wii U Eshop: ストア準備 %u%%、残り約%u分"
+    },
+    [STR_NOTE_STORE_FINISH] = {
+        "The Wii U Eshop: terminando la preparación de la tienda...",
+        "The Wii U Eshop: finishing store setup...",
+        "The Wii U Eshop : fin de la préparation du magasin...",
+        "The Wii U Eshop: Shop-Einrichtung wird abgeschlossen...",
+        "The Wii U Eshop: completamento della preparazione...",
+        "The Wii U Eshop: a concluir a preparação da loja...",
+        "The Wii U Eshop: winkelvoorbereiding wordt afgerond...",
+        "The Wii U Eshop: ストアの準備を仕上げています..."
+    },
+    [STR_NOTE_STORE_PAUSED] = {
+        "The Wii U Eshop: preparación en pausa al %u%%, quedan unos %u min. Vuelve al menú de Wii U.",
+        "The Wii U Eshop: setup paused at %u%%, about %u min left. Return to the Wii U Menu.",
+        "The Wii U Eshop : préparation en pause à %u%%, encore %u min environ. Revenez au menu Wii U.",
+        "The Wii U Eshop: Einrichtung pausiert bei %u%%, noch ca. %u Min. Kehren Sie ins Wii U-Menü zurück.",
+        "The Wii U Eshop: preparazione in pausa al %u%%, mancano circa %u min. Torna al menu Wii U.",
+        "The Wii U Eshop: preparação em pausa a %u%%, faltam cerca de %u min. Volte ao menu da Wii U.",
+        "The Wii U Eshop: voorbereiding gepauzeerd op %u%%, nog circa %u min. Ga terug naar het Wii U-menu.",
+        "The Wii U Eshop: 準備を%u%%で一時停止中、残り約%u分。Wii Uメニューに戻ってください。"
+    },
+    [STR_NOTE_STORE_PAUSED_PLAIN] = {
+        "The Wii U Eshop: preparación en pausa. Vuelve al menú de Wii U para terminar.",
+        "The Wii U Eshop: setup paused. Return to the Wii U Menu to finish.",
+        "The Wii U Eshop : préparation en pause. Revenez au menu Wii U pour finir.",
+        "The Wii U Eshop: Einrichtung pausiert. Kehren Sie zum Fertigstellen ins Wii U-Menü zurück.",
+        "The Wii U Eshop: preparazione in pausa. Torna al menu Wii U per finire.",
+        "The Wii U Eshop: preparação em pausa. Volte ao menu da Wii U para concluir.",
+        "The Wii U Eshop: voorbereiding gepauzeerd. Ga terug naar het Wii U-menu om verder te gaan.",
+        "The Wii U Eshop: 準備を一時停止中です。続けるにはWii Uメニューに戻ってください。"
+    },
+    [STR_NOTE_STORE_FAILED] = {
+        "The Wii U Eshop: falló la preparación. Comprueba Internet y el espacio en la SD. Reintentando.",
+        "The Wii U Eshop: setup failed. Check Internet and SD space. Retrying.",
+        "The Wii U Eshop : échec de la préparation. Vérifiez Internet et l'espace SD. Nouvel essai.",
+        "The Wii U Eshop: Einrichtung fehlgeschlagen. Internet und SD-Speicher prüfen. Neuer Versuch.",
+        "The Wii U Eshop: preparazione non riuscita. Controlla Internet e lo spazio SD. Riprovo.",
+        "The Wii U Eshop: preparação falhou. Verifique a Internet e o espaço no SD. A tentar de novo.",
+        "The Wii U Eshop: voorbereiding mislukt. Controleer internet en SD-ruimte. Opnieuw proberen.",
+        "The Wii U Eshop: 準備に失敗しました。インターネットとSDの空き容量を確認してください。再試行します。"
+    },
     [STR_NOTE_PREPARE] = {
         "The Wii U Eshop: preparando la lista de juegos...",
         "The Wii U Eshop: preparing game list...",

@@ -25,6 +25,8 @@ int http_post(const char *host, const char *path, const uint8_t *head, int headL
 // Streaming HTTPS GET of a large file into destPath (append when resumeFrom > 0 with Range).
 // Follows up to 5 HTTPS redirects (GitHub release downloads redirect twice). *httpStatus is the
 // last HTTP status, *detail the last mbedtls error (if any). Returns one of the HTTPS_FILE_* codes.
+// onProgress (optional) receives the total bytes now in destPath, including the resume offset.
+typedef void (*DownloadProgress)(uint32_t gotBytes, void *ctx);
 enum {
     HTTPS_FILE_OK = 0,
     HTTPS_FILE_PAUSED = -1,
@@ -39,4 +41,5 @@ enum {
     HTTPS_FILE_MEMORY = -10,
 };
 int https_download_file(const char *host, const char *path, const char *destPath, uint32_t resumeFrom,
-                        uint32_t maxSize, KeepGoing keepGoing, int *httpStatus, int *detail);
+                        uint32_t maxSize, KeepGoing keepGoing, DownloadProgress onProgress, void *progressCtx,
+                        int *httpStatus, int *detail);
