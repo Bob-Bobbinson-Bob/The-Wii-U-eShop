@@ -1,0 +1,321 @@
+/*
+ * Store visual integration layer for The Wii U Eshop.
+ * The original Nintendo eShop stylesheets (store/css/minified/*.css) are loaded before
+ * eshop.css, so The Wii U Eshop keeps its own layout and every existing screen. This file only
+ * fits the original eShop markup (home top grid, shelf rows, title page, My Menu) into
+ * The Wii U Eshop's #main content area and connects the original controls to The Wii U Eshop actions.
+ */
+
+/* ---------- Original home tile grid (top01_01 / .top-main) ---------- */
+#main .store-home { margin: -8px 0 26px 0; }
+#main .store-home .top-main { width: auto; margin: 0 0 20px 0; overflow: hidden; }
+#main .store-home .top-content { float: left; margin: 10px 20px 10px 0; }
+#main .store-home .top-content a { display: block; border: 3px solid transparent; border-radius: 12px; }
+#main .store-home .top-content a:focus,
+#main .store-home .top-content a.pressed { border-color: #ff8a00; outline: none; }
+#main .store-home .top-content-img { display: block; max-width: 100%; }
+#main .store-home .top-content-caption { height: 30px; line-height: 34px; }
+#main .store-home .top-subhead { float: left; margin: 10px 0 4px 0; max-width: 100%; }
+#main .store-home .top-subhead img { max-width: 100%; height: auto; display: block; }
+#main .store-home .store-subhead {
+  border-radius: 10px; color: #fff; font-size: 34px; font-weight: bold; line-height: 107px;
+  padding-left: 34px; box-shadow: 0 3px 10px rgba(0,0,0,.35); box-sizing: border-box;
+}
+#main .store-home .store-tile-gen {
+  display: block; border-radius: 10px; box-shadow: 0 3px 10px rgba(0,0,0,.55);
+  color: #fff; font-size: 28px; line-height: 1.2; text-align: center; overflow: hidden;
+  box-sizing: border-box; padding: 0 22px;
+}
+
+/* ---------- Original shelf / list page (shelf01_01) ---------- */
+#main .store-shelf #shelf-header {
+  width: auto; height: auto; min-height: 84px; margin: 0 0 10px 0; padding: 0 0 12px 0;
+  background: none; border: 0; box-shadow: none;
+}
+#main .store-shelf .shelf-headline { display: inline-block; min-width: 560px; vertical-align: middle; }
+#main .store-shelf .shelf-headline h1 {
+  display: inline; font-size: 30px; color: #555; padding: 0;
+  background: none; box-shadow: none; text-shadow: 0 1px 0 #fff;
+}
+#main .store-shelf .shelf-headline > span,
+#main .store-shelf .store-count { margin-left: 14px; font-size: 18px; color: #888; }
+#main .store-shelf .shelf-filter { display: inline-block; vertical-align: middle; float: right; font-size: 19px; color: #777; }
+#main .store-shelf .shelf-filter select {
+  height: 44px; max-width: 300px; border: 1px solid #c4c4c4; border-radius: 8px;
+  font-size: 19px; color: #444; background: #fff; padding: 0 8px;
+}
+#main .store-shelf #shelf-main { margin: 0; width: auto; }
+#main .store-shelf .shelf-list-item,
+#main .store-shelf .list-item { width: auto; margin-top: 18px; }
+#main .store-shelf .pagenation { width: auto; }
+#main .store-shelf .m-list-item { width: 100%; box-sizing: border-box; }
+/* Original eShop rows were measured with the content-box default; eshop.css sets border-box on
+   every element, which wrapped the action column under the title outline. Restore the
+   original box model inside the rows (search results and catalogue lists). */
+#main .store-shelf .m-list-item * { box-sizing: content-box; -webkit-box-sizing: content-box; }
+#main .store-shelf .store-result-list { margin: 0; padding: 0; list-style: none; }
+#main .store-shelf .store-result-head, #main .store-shelf .store-result-foot { width: 100%; box-sizing: border-box; list-style: none; }
+#main .store-shelf .store-result-head .tsec { margin: 0 0 14px 0; }
+#main .store-shelf .store-result-head .lhead-n { margin: 0 0 12px 4px; font-size: 20px; color: #666; }
+#main .store-shelf .store-result-foot { margin: 6px 0 12px 0; clear: both; }
+
+/* Original list row action column + The Wii U Eshop wish list button */
+#main .store-shelf .list-title-action .purchase { border: 0; cursor: pointer; }
+#main .store-shelf .list-title-action .wish { border: 0; border-radius: 0 0 20px 0; }
+#main .store-shelf .list-title-action .wish .chk,
+#main .store-page .title-action .wish .chk { display: none; }
+#main .store-shelf .list-title-action .wish > span { padding: 0 10px; }
+#main .store-shelf .list-title-action .wish:focus,
+#main .store-shelf .list-title-action .wish.pressed { box-shadow: inset 0 0 0 3px #ff8a00; }
+#main .store-shelf .list-title-action .purchase:focus,
+#main .store-shelf .list-title-action .purchase.pressed { box-shadow: inset 0 0 0 3px #ff8a00; }
+#main .store-shelf .m-list-item:focus-within .list-title-outline { outline: none; }
+#main .store-shelf .list-title-outline:focus,
+#main .store-shelf .list-title-outline.pressed { background: rgba(255,138,0,.08); }
+/* Other original eShop page stylesheets are loaded on every screen. Their generic rules
+   (always02_01.css: .platform/.publisher/.price boxes, data03_01.css: .purchase>span:before,
+   wish01_01.css: .star-rating/.rating/.platform margins and .price width) hit the shelf row.
+   Restore the shelf row styles from index.css. */
+#main .store-shelf .list-title-action .purchase > span:before { content: none; display: none; }
+#main .store-shelf .list-title-summary .star-rating { display: block; float: left; width: 360px; height: 40px; line-height: 40px;
+  margin: 4px 0 0 0; font-size: 22px; color: #787878; }
+/* The Wii U Eshop star sprite images are missing from the package, so draw the shelf-row
+   stars with text instead (5 grey stars with a coloured overlay). */
+#main .store-shelf .stars-s { width: 110px; height: 22px; background-image: none; overflow: hidden; white-space: nowrap;
+  vertical-align: -3px; font-size: 18px; line-height: 22px; letter-spacing: 1px; }
+#main .store-shelf .stars-s:before { content: "\2605\2605\2605\2605\2605"; color: #d8d8d8; }
+#main .store-shelf .stars-s .stars-on { background-image: none; overflow: hidden; white-space: nowrap; }
+#main .store-shelf .stars-s .stars-on:before { content: "\2605\2605\2605\2605\2605"; color: #0096c8; }
+#main .store-shelf .list-title-summary .platform { display: block; float: left; width: 598px; height: auto;
+  margin: 0; padding: 0; background: none; border-radius: 0; box-shadow: none; overflow: visible; font-size: 22px; }
+#main .store-shelf .list-title-summary .information .publisher { display: block; position: absolute; left: 0; top: 6px;
+  width: 440px; height: auto; margin: 0; padding: 0; background: none; border-radius: 0; box-shadow: none;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 22px; color: #787878; }
+#main .store-shelf .list-title-summary .information .rating { display: block; position: absolute; left: 0; top: 36px;
+  width: 308px; margin: 0; padding: 0; background: none; overflow: hidden; white-space: nowrap;
+  text-overflow: ellipsis; font-size: 19px; color: #787878; }
+#main .store-shelf .list-title-summary .information .price { position: absolute; right: 0; top: 32px; bottom: auto;
+  display: block; width: auto; height: auto; margin: 0; padding: 0; background: none; border-radius: 0;
+  box-shadow: none; overflow: visible; text-align: right; white-space: nowrap; font-size: 24px; color: #333; }
+#main .store-shelf .store-empty { width: 1040px; }
+
+/* p-icon containers hold The Wii U Eshop's .pic spans */
+#main .store-page .p-icon-wup-M,
+#main .store-page .p-icon-wup-L { display: block; }
+#main .store-page .p-icon-wup-M .pic { display: block; width: 110px; height: 110px; border-radius: 12px;
+  box-shadow: 0 0 2px rgba(0,0,0,.5); background-size: contain; background-repeat: no-repeat; background-position: center; }
+#main .store-page .p-icon-wup-L .pic { display: block; width: 128px; height: 128px; border-radius: 12px;
+  box-shadow: 0 0 2px rgba(0,0,0,.5); background-size: contain; background-repeat: no-repeat; background-position: center; }
+
+/* ---------- Original title page (data01_01) ---------- */
+#main .store-page#data01_01 { width: auto; margin: 0; }
+#main .store-page #title-header {
+  width: auto; height: 180px; margin: 0 0 18px 0; border-radius: 12px 12px 0 0; overflow: hidden;
+  background: #e4e4e4; background: -webkit-linear-gradient(top, #f2f2f2 0%, #dcdcdc 100%);
+  background-position: center center; background-repeat: no-repeat; background-size: cover;
+  box-shadow: 0 2px 10px rgba(0,0,0,.35);
+}
+#main .store-page #title-header img { display: block; width: 100%; height: auto; }
+#main .store-page #title-main { margin-left: 0; width: auto; }
+#main .store-page .title-outline { display: -webkit-box; width: auto; overflow: visible; }
+#main .store-page .title-lead { -webkit-box-flex: 1; display: block; }
+#main .store-page .title-headline { width: auto; max-width: 700px; }
+#main .store-page .title-headline .name { width: auto; }
+#main .store-page .title-headline h1 { white-space: normal; }
+#main .store-page .title-headline .store-price { display: inline-block; margin: 2px 0 0 2px; font-size: 25px; font-weight: bold; color: #ff7d00; }
+#main .store-page .title-headline .status { position: static; float: right; width: auto; height: auto; margin: 0; padding: 0; background: none; box-shadow: none; text-align: right; }
+#main .store-page .title-headline .status ul { margin: 0; padding: 0; list-style: none; }
+#main .store-page .title-headline .status li { position: static; display: inline-block; width: auto; max-width: 100%; height: auto; margin: 0 0 4px 6px; padding: 2px 14px;
+  border-radius: 12px; background: #ff8a00; color: #fff; font-size: 19px; font-weight: bold; line-height: 28px; text-shadow: none;
+  box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#main .store-page .title-basic-spec { width: auto; margin: 22px 0 0 20px; font-size: 20px; }
+#main .store-page .title-basic-spec dl { width: auto; }
+#main .store-page .title-basic-spec dt { width: 210px; font-size: 19px; }
+#main .store-page .title-basic-spec dd { width: 400px; font-size: 19px; }
+#main .store-page .title-action { margin: 10px 0 0 24px; width: 350px; }
+#main .store-page .title-action ul { padding: 18px 12px 4px 12px; background: #f4f4f4;
+  border: 1px solid #d4d4d4; box-shadow: 0 2px 6px rgba(0,0,0,.18); }
+#main .store-page .title-action .buy,
+#main .store-page .title-action .wish,
+#main .store-page .title-action .aoc,
+#main .store-page .title-action .ticket { display: block; width: auto; min-height: 64px; line-height: 22px;
+  padding: 10px 14px; box-sizing: border-box; border-radius: 10px; text-align: center;
+  background: #f6f6f6; background: -webkit-linear-gradient(top, #fff 0%, #f3f3f3 55%, #e2e2e2 100%);
+  border: 1px solid #c4c4c4; box-shadow: inset 0 1px 0 #fff, 0 2px 3px rgba(0,0,0,.2); color: #444;
+  text-shadow: none; font-size: 22px; }
+#main .store-page .title-action .buy { color: #fff; background: #2b84e0;
+  background: -webkit-linear-gradient(top, #5cb2f7 0%, #2f86e3 50%, #1d68c8 100%);
+  border-color: #1a5aa8; text-shadow: 0 -1px 1px rgba(0,0,0,.35); font-size: 21px; font-weight: bold; }
+#main .store-page .title-action .buy:focus,
+#main .store-page .title-action .buy.pressed,
+#main .store-page .title-action .wish:focus,
+#main .store-page .title-action .wish.pressed,
+#main .store-page .title-action .aoc:focus,
+#main .store-page .title-action .aoc.pressed,
+#main .store-page .title-action .ticket:focus,
+#main .store-page .title-action .ticket.pressed { box-shadow: inset 0 0 0 3px #ff8a00; }
+#main .store-page .title-action .wish span,
+#main .store-page .title-action .aoc span,
+#main .store-page .title-action .ticket span,
+#main .store-page .title-action .demo span { display: block; height: auto; padding: 0; min-height: 42px;
+  line-height: 42px; background-image: none; }
+#main .store-page .title-action .wish.on { color: #0a6fd0; font-weight: bold; }
+#main .store-page .title-action .no_sale { display: block; width: auto; padding: 18px 8px; }
+#main .store-page .title-action .bought { display: block; width: auto; }
+#main .store-page .title-action .interested { display: block; width: auto; }
+
+/* Screenshots */
+#main .store-page .title-screenshot { margin: 14px 0 0 20px; }
+#main .store-page .title-screenshot ul { overflow: hidden; }
+#main .store-page .title-screenshot li { float: left; margin: 16px 26px 0 0; }
+#main .store-page .title-screenshot li:nth-child(3n+2) { margin: 16px 26px 0 0; }
+#main .store-page .title-screenshot a { display: block; width: 240px; height: 135px; border-radius: 8px;
+  overflow: hidden; border: 3px solid transparent; box-shadow: 0 2px 6px rgba(0,0,0,.35); }
+#main .store-page .title-screenshot a:focus,
+#main .store-page .title-screenshot a.pressed { border-color: #ff8a00; }
+#main .store-page .title-screenshot .pic { display: block; width: 234px; height: 129px;
+  background-size: cover; background-position: center; background-color: #222; }
+
+/* Description + original section headings */
+#main .store-page .title-description { margin: 40px 0 0 20px; overflow: visible; }
+#main .store-page .title-description-content { width: auto; margin: 18px 0 0 20px; font-size: 21px; line-height: 1.5; }
+#main .store-page .tdesc.clamp { max-height: 104px; overflow: hidden; }
+#main .store-page .tsec { margin: 30px 0 12px 20px; font-size: 23px; }
+#main .store-page .store-extra { margin: 0 20px; }
+#main .store-page .store-extra .tsec { margin-left: 0; }
+#main .store-page .store-extra .tdesc { margin: 0 0 0 4px; }
+#main .store-page .store-extra .title-desc-title { display: none; }
+#main .store-page .tp-table,
+#main .store-page .space-t { width: 100%; max-width: 880px; }
+#main .store-page .space { margin-top: 8px; }
+#main .store-page .ur-cover,
+#main .store-page .ur-inq,
+#main .store-page .ur-item { max-width: 980px; }
+
+/* ---------- Original My Menu (header-menu / main-menu) ---------- */
+#main .store-mymenu { width: auto !important; }
+#main .store-mymenu #header-menu,
+#main .store-page#header-menu { width: auto; height: auto; margin: 0 0 12px 0; }
+#main .store-page#header-menu h1 { width: auto; height: 40px; line-height: 40px; padding: 6px 0 0 18px;
+  font-size: 26px; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,.2); }
+#main .store-page#main-menu { margin-left: 0; }
+#main .store-page#main-menu h2 { margin: 0 0 18px 0; padding-left: 9px; font-size: 25px; line-height: 34px; }
+#main .store-page#main-menu .profile { width: auto; margin: 18px 0 32px 0; background: #fff; border-radius: 14px;
+  padding: 18px 22px; box-shadow: 0 2px 6px rgba(0,0,0,.2); box-sizing: border-box; }
+#main .store-page#main-menu .profile .profile-info { width: 45%; }
+#main .store-page#main-menu .profile .mii { margin: 0 26px 0 0; border-radius: 12px; overflow: hidden; }
+#main .store-page#main-menu .profile .mii img { display: block; width: 96px; height: 96px; }
+#main .store-page#main-menu .profile .add a,
+#main .store-page#main-menu .profile .ccard a { display: table; width: 320px; height: 68px; font-size: 23px;
+  border-radius: 34px; text-align: center; border: 0; box-shadow: 0 2px 5px rgba(0,0,0,.25); }
+#main .store-page#main-menu .profile .add a span,
+#main .store-page#main-menu .profile .ccard a span { display: table-cell; vertical-align: middle; padding: 0 16px; }
+#main .store-page#main-menu .profile a:focus,
+#main .store-page#main-menu .profile a.pressed { box-shadow: inset 0 0 0 3px #ff8a00; }
+#main .store-page#main-menu .show-owned-coupon-list { display: table; width: 620px; max-width: 100%; height: 84px;
+  margin: 18px 0 0 0; border-radius: 42px; font-size: 25px; text-align: center; border: 0;
+  box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+#main .store-page#main-menu .show-owned-coupon-list span { display: table-cell; vertical-align: middle; padding: 0 24px; }
+#main .store-page#main-menu .wishlist,
+#main .store-page#main-menu .recommend,
+#main .store-page#main-menu .history,
+#main .store-page#main-menu .setting { margin-bottom: 30px; }
+#main .store-page#main-menu .wishlist ul,
+#main .store-page#main-menu .recommend ul { height: auto; overflow: hidden; float: none; }
+#main .store-page#main-menu .wishlist li { margin: 0 22px 10px 0; }
+#main .store-page#main-menu .wishlist li a { display: block; }
+#main .store-page#main-menu .wishlist li .p-icon-wup-M .pic { display: block; width: 110px; height: 110px;
+  border-radius: 12px; box-shadow: 0 3px 10px rgba(0,0,0,.45); background-size: contain;
+  background-repeat: no-repeat; background-position: center; background-color: #fff; }
+#main .store-page#main-menu .wishlist > p { font-size: 21px; color: #888; text-align: left; padding: 4px 0 12px 0; }
+#main .store-page#main-menu .show-detail { display: table; float: none; width: 260px; height: 58px;
+  margin: 6px 0 0 0; font-size: 22px; border: 0; border-radius: 29px; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+#main .store-page#main-menu .show-detail span { display: table-cell; vertical-align: middle; padding: 0 18px 0 56px;
+  background: url(image/always01_01/btn_more.png) 24px center no-repeat; }
+#main .store-page#main-menu .history li > a,
+#main .store-page#main-menu .setting li > a { display: table; width: 620px; max-width: 100%; height: 76px;
+  margin: 0; border-radius: 38px; font-size: 24px; text-align: center; border: 0;
+  box-shadow: 0 2px 6px rgba(0,0,0,.22); }
+#main .store-page#main-menu .history li > a span,
+#main .store-page#main-menu .setting li > a span { display: table-cell; vertical-align: middle; padding: 0 24px; }
+#main .store-page#main-menu .history li > a:focus,
+#main .store-page#main-menu .history li > a.pressed,
+#main .store-page#main-menu .setting li > a:focus,
+#main .store-page#main-menu .setting li > a.pressed { box-shadow: inset 0 0 0 3px #ff8a00; }
+#main .store-page#main-menu .history li:not(:first-child),
+#main .store-page#main-menu .setting li:not(:first-child) { margin-top: 12px; }
+
+/* The Wii U Eshop shelves below the original home tiles keep their own look */
+#main .store-home + .ribbon,
+#main .store-home ~ .ribbon:first-of-type { margin-top: 18px; }
+
+/* Original SPA host (home/top view inside an iframe on The Wii U Eshop page) */
+body.store-host { overflow: hidden; }
+body.store-host #main { position: fixed; left: 0; top: 0; right: 0; bottom: 0; margin: 0; padding: 0; min-height: 0; overflow: hidden; z-index: 1; }
+body.store-host #dlstrip { z-index: 30; }
+iframe.store-frame { display: block; width: 1280px; height: 720px; border: 0; background: #eee; }
+body.store-host #side, body.store-host #topbar { display: none !important; }
+
+/* ---------- Lazy home images: light placeholder until the lazy loader sets src ---------- */
+#main .store-home .top-content-img.lazy-img,
+#main .store-home .top-subhead img.lazy-img { background: #e2e2e2; }
+#main .store-home .top-content a { background: #e6e6e6; }
+
+/* ---------- Download status cards (Download status page) ---------- */
+#main .store-dm-card { margin: 0 6px 18px 0; background: #fff; border-radius: 15px; padding: 14px 22px 16px 22px; box-shadow: 0 0 16px rgba(0,0,0,.1); }
+#main .store-dm-card h3 { margin: 0 0 4px 0; font-size: 23px; color: #555; }
+#main .store-dm-card .store-dm-head { overflow: hidden; font-size: 22px; color: #333; }
+#main .store-dm-card .store-dm-pct { float: right; font-weight: bold; color: #e05a00; }
+#main .store-dm-card .bar { margin-top: 8px; }
+#main .store-dm-card .store-dm-err { margin-top: 8px; font-size: 20px; color: #c0392b; line-height: 1.4; }
+#main .store-dm-card .store-dm-to { margin-top: 6px; font-size: 19px; color: #777; }
+#main .store-dm-card .store-dm-actions { margin-top: 12px; overflow: hidden; }
+#main .store-dm-card .store-dm-actions a { float: left; width: 300px; margin: 0 14px 0 0; height: 54px; line-height: 54px; padding: 0; font-size: 22px; }
+
+/* Download box on the title page */
+#main .store-page .store-dm-title { margin: 0 6px 14px 20px; background: #fff; border-radius: 15px; padding: 16px 22px 18px 22px; box-shadow: 0 0 16px rgba(0,0,0,.12); }
+#main .store-page .store-dm-title .store-dm-head { overflow: hidden; font-size: 22px; color: #333; }
+#main .store-page .store-dm-title .store-dm-pct { float: right; font-weight: bold; color: #e05a00; }
+#main .store-page .store-dm-title .bar { margin-top: 10px; }
+#main .store-page .store-dm-title .store-dm-err { margin-top: 8px; font-size: 20px; color: #c0392b; line-height: 1.4; }
+#main .store-page .store-dm-title .store-dm-to { margin-top: 6px; font-size: 19px; color: #777; }
+#main .store-page .title-action .buy.dim { opacity: .55; }
+#main .pic.lazy-img { background-color: #e2e2e2; }
+
+/* ---------- My Menu polish: centred, uniform buttons with clean icon/text alignment ---------- */
+#main .store-page#header-menu { width: auto; max-width: 940px; margin: 0 auto 12px auto; box-sizing: border-box; }
+#main .store-page#main-menu { width: auto; max-width: 940px; margin: 0 auto; padding: 0 0 8px 0; box-sizing: border-box; }
+#main .store-page#main-menu .profile { display: table; width: 100%; margin: 18px 0 30px 0; padding: 20px 26px; box-sizing: border-box; }
+#main .store-page#main-menu .profile .profile-info { display: table-cell; width: 50%; vertical-align: middle; overflow: visible; }
+#main .store-page#main-menu .profile .purchase-relation { display: table-cell; width: 50%; vertical-align: middle; }
+#main .store-page#main-menu .profile .add,
+#main .store-page#main-menu .profile .ccard { float: none; width: 360px; max-width: 100%; margin: 10px 0 10px auto; }
+#main .store-page#main-menu .profile .add a,
+#main .store-page#main-menu .profile .ccard a { display: table; width: 100%; height: 68px; margin: 0; padding: 0; box-sizing: border-box;
+  font-size: 23px; line-height: 1.2; text-align: center; border-radius: 34px; }
+#main .store-page#main-menu .profile .add a span,
+#main .store-page#main-menu .profile .ccard a span { display: table-cell; width: 100%; height: 68px; vertical-align: middle;
+  text-align: center; padding: 0 18px; box-sizing: border-box; }
+#main .store-page#main-menu .owned-coupon { text-align: center; }
+#main .store-page#main-menu .show-owned-coupon-list { display: table; width: 620px; max-width: 100%; height: 76px; margin: 10px auto 0 auto;
+  padding: 0; box-sizing: border-box; border-radius: 38px; font-size: 24px; line-height: 1.2; text-align: center; }
+#main .store-page#main-menu .show-owned-coupon-list span { display: table-cell; width: 100%; height: 76px; vertical-align: middle;
+  text-align: center; padding: 0 24px; box-sizing: border-box; }
+#main .store-page#main-menu .wishlist ul,
+#main .store-page#main-menu .recommend ul { float: none; height: auto; overflow: hidden; margin: 0; padding: 0; }
+#main .store-page#main-menu .wishlist li,
+#main .store-page#main-menu .recommend li { float: left; margin: 0 22px 12px 0; }
+#main .store-page#main-menu .show-detail { display: table; float: none; width: 300px; height: 58px; margin: 8px 0 0 0; padding: 0;
+  border-radius: 29px; font-size: 22px; line-height: 1.2; }
+#main .store-page#main-menu .show-detail span { display: table-cell; width: 100%; height: 58px; vertical-align: middle; text-align: center;
+  padding: 0 18px 0 56px; box-sizing: border-box; position: relative; background: none; }
+#main .store-page#main-menu .show-detail span:before { content: ''; position: absolute; left: 22px; top: 50%; width: 22px; height: 32px;
+  margin-top: -16px; background: url(image/always01_01/btn_more.png) center no-repeat; background-size: 22px 32px; }
+#main .store-page#main-menu .history ul,
+#main .store-page#main-menu .setting ul { margin: 0; padding: 0; list-style: none; }
+#main .store-page#main-menu .history li > a,
+#main .store-page#main-menu .setting li > a { display: table; width: 620px; max-width: 100%; height: 76px; margin: 0 auto; padding: 0;
+  box-sizing: border-box; border-radius: 38px; font-size: 24px; line-height: 1.2; text-align: center; }
+#main .store-page#main-menu .history li > a span,
+#main .store-page#main-menu .setting li > a span { display: table-cell; width: 100%; height: 76px; vertical-align: middle;
+  text-align: center; padding: 0 24px; box-sizing: border-box; }

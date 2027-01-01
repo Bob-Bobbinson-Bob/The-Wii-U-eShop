@@ -1,0 +1,300 @@
+#include "i18n.h"
+#include "config.h"
+
+#include <coreinit/userconfig.h>
+#include <nn/sl/sl_cpp.h>
+
+#include <cstdio>
+#include <cstring>
+
+static const char *const LANG_CODES[LANG_COUNT] = {
+    "es", "en", "fr", "de", "it", "pt", "nl", "ja"
+};
+
+static const char *const LANG_NAMES[LANG_COUNT] = {
+    "Español", "English", "Français", "Deutsch", "Italiano", "Português", "Nederlands", "日本語 (Japanese)"
+};
+
+static char s_consoleLang[8] = "en";
+static bool s_consoleLangReady = false;
+
+int lang_index(const char *code) {
+    if (!code || !code[0]) return -1;
+    for (int i = 0; i < LANG_COUNT; i++) {
+        if (strcmp(code, LANG_CODES[i]) == 0) return i;
+    }
+    return -1;
+}
+
+bool lang_valid(const char *code) {
+    return lang_index(code) >= 0;
+}
+
+const char *lang_code(int idx) {
+    if (idx < 0 || idx >= LANG_COUNT) return "en";
+    return LANG_CODES[idx];
+}
+
+const char *lang_name(int idx) {
+    if (idx < 0 || idx >= LANG_COUNT) return "English";
+    return LANG_NAMES[idx];
+}
+
+static const char *map_sys_lang(uint32_t sysLang) {
+    switch (sysLang) {
+        case nn::sl::Japanese:   return "ja";
+        case nn::sl::English:    return "en";
+        case nn::sl::French:     return "fr";
+        case nn::sl::German:     return "de";
+        case nn::sl::Italian:    return "it";
+        case nn::sl::Spanish:    return "es";
+        case nn::sl::Dutch:      return "nl";
+        case nn::sl::Portuguese: return "pt";
+        default:                 return "en"; // unsupported console language -> English
+    }
+}
+
+const char *detect_console_lang() {
+    alignas(0x40) static UCSysConfig s_ucCfg;
+    alignas(0x40) static uint32_t s_ucLang = nn::sl::English;
+
+    memset(&s_ucCfg, 0, sizeof(s_ucCfg));
+    strcpy(s_ucCfg.name, "cafe.language");
+    s_ucCfg.access   = 0x777;
+    s_ucCfg.dataType = UC_DATATYPE_UNSIGNED_INT;
+    s_ucCfg.dataSize = sizeof(s_ucLang);
+    s_ucLang         = nn::sl::English;
+    s_ucCfg.data     = &s_ucLang;
+
+    const char *detected = "en";
+    UCHandle h = UCOpen();
+    if (h >= 0) {
+        if (UCReadSysConfig(h, 1, &s_ucCfg) == UC_ERROR_OK && s_ucCfg.error == UC_ERROR_OK) {
+            detected = map_sys_lang(s_ucLang);
+        }
+        UCClose(h);
+    }
+    snprintf(s_consoleLang, sizeof(s_consoleLang), "%s", detected);
+    s_consoleLangReady = true;
+    return s_consoleLang;
+}
+
+const char *console_lang_cached() {
+    if (!s_consoleLangReady) return "en";
+    return s_consoleLang;
+}
+
+int current_lang_idx() {
+    int idx = lang_index(g_cfg.lang);
+    return idx >= 0 ? idx : LANG_EN;
+}
+
+static const char *const STRINGS[STR_COUNT][LANG_COUNT] = {
+    [STR_CFG_ENABLED] = {
+        "Activar The Wii U Eshop",
+        "Enable The Wii U Eshop",
+        "Activer The Wii U Eshop",
+        "The Wii U Eshop aktivieren",
+        "Attiva The Wii U Eshop",
+        "Ativar The Wii U Eshop",
+        "The Wii U Eshop inschakelen",
+        "The Wii U Eshopを有効にする"
+    },
+    [STR_CFG_LOGGING] = {
+        "Activar registros (wiiu/wiiu-eshop)",
+        "Enable logging (wiiu/wiiu-eshop)",
+        "Activer les journaux (wiiu/wiiu-eshop)",
+        "Protokollierung aktivieren (wiiu/wiiu-eshop)",
+        "Abilita i registri (wiiu/wiiu-eshop)",
+        "Ativar registos (wiiu/wiiu-eshop)",
+        "Logboekregistratie inschakelen (wiiu/wiiu-eshop)",
+        "ログを有効にする (wiiu/wiiu-eshop)"
+    },
+    [STR_CFG_ACCOUNT_COMPAT] = {
+        "Permitir abrir la eShop sin NNID/PNID",
+        "Allow eShop launch without NNID/PNID",
+        "Autoriser l'ouverture de l'eShop sans NNID/PNID",
+        "eShop-Start ohne NNID/PNID erlauben",
+        "Consenti l'avvio dell'eShop senza NNID/PNID",
+        "Permitir abrir a eShop sem NNID/PNID",
+        "eShop starten zonder NNID/PNID toestaan",
+        "NNID/PNIDなしでeShopを起動する"
+    },
+    [STR_CFG_BGM] = {
+        "Música de fondo",
+        "Background music",
+        "Musique de fond",
+        "Hintergrundmusik",
+        "Musica di sottofondo",
+        "Música de fundo",
+        "Achtergrondmuziek",
+        "BGM"
+    },
+    [STR_BGM_AUTO] = {
+        "Automática (temporada)",
+        "Automatic (seasonal)",
+        "Automatique (saison)",
+        "Automatisch (Saison)",
+        "Automatica (stagione)",
+        "Automática (temporada)",
+        "Automatisch (seizoen)",
+        "自動 (季節)"
+    },
+    [STR_BGM_MAIN] = {
+        "Principal",
+        "Main",
+        "Principale",
+        "Hauptmusik",
+        "Principale",
+        "Principal",
+        "Hoofdmuziek",
+        "メイン"
+    },
+    [STR_BGM_SETTING] = {
+        "Configuración",
+        "Settings",
+        "Paramètres",
+        "Einstellungen",
+        "Impostazioni",
+        "Configurações",
+        "Instellingen",
+        "設定"
+    },
+    [STR_BGM_BOOT] = {
+        "Inicio",
+        "Start-up",
+        "Démarrage",
+        "Start",
+        "Avvio",
+        "Início",
+        "Opstarten",
+        "起動"
+    },
+    [STR_CFG_LANG] = {
+        "Idioma",
+        "Language",
+        "Langue",
+        "Sprache",
+        "Lingua",
+        "Idioma",
+        "Taal",
+        "言語"
+    },
+    [STR_CFG_REBUILD] = {
+        "Volver a leer los juegos instalados al cerrar",
+        "Rescan installed games on close",
+        "Rechercher les jeux installés à la fermeture",
+        "Installierte Spiele beim Schließen neu einlesen",
+        "Rileggi i giochi installati alla chiusura",
+        "Reler os jogos instalados ao fechar",
+        "Geïnstalleerde spellen opnieuw scannen bij sluiten",
+        "閉じる時にインストール済みソフトを再読み込み"
+    },
+    [STR_CFG_FOOTER] = {
+        "The Wii U Eshop v1.0.0 - tienda integrada: descargas NUS sin servidor",
+        "The Wii U Eshop v1.0.0 - built-in store: NUS downloads, no server",
+        "The Wii U Eshop v1.0.0 - boutique intégrée : téléchargements NUS sans serveur",
+        "The Wii U Eshop v1.0.0 - eingebauter Shop: NUS-Downloads ohne Server",
+        "The Wii U Eshop v1.0.0 - negozio integrato: download NUS senza server",
+        "The Wii U Eshop v1.0.0 - loja integrada: transferências NUS sem servidor",
+        "The Wii U Eshop v1.0.0 - ingebouwde winkel: NUS-downloads zonder server",
+        "The Wii U Eshop v1.0.0 - 内蔵ショップ：サーバー不要のNUSダウンロード"
+    },
+    [STR_NOTE_ASSETS_READY] = {
+        "The Wii U Eshop: aspecto original de la eShop listo",
+        "The Wii U Eshop: original eShop look ready",
+        "The Wii U Eshop : apparence originale de l'eShop prête",
+        "The Wii U Eshop: originales eShop-Design bereit",
+        "The Wii U Eshop: aspetto originale dell'eShop pronto",
+        "The Wii U Eshop: visual original da eShop pronto",
+        "The Wii U Eshop: originele eShop-stijl gereed",
+        "The Wii U Eshop: 元のeShopのデザイン準備完了"
+    },
+    [STR_NOTE_STORE_READY] = {
+        "The Wii U Eshop: archivos de la tienda listos",
+        "The Wii U Eshop: store files ready",
+        "The Wii U Eshop : fichiers du magasin prêts",
+        "The Wii U Eshop: Store-Dateien bereit",
+        "The Wii U Eshop: file del negozio pronti",
+        "The Wii U Eshop: ficheiros da loja prontos",
+        "The Wii U Eshop: winkelbestanden gereed",
+        "The Wii U Eshop: ストアのファイル準備完了"
+    },
+    [STR_NOTE_PREPARE] = {
+        "The Wii U Eshop: preparando la lista de juegos...",
+        "The Wii U Eshop: preparing game list...",
+        "The Wii U Eshop : préparation de la liste des jeux...",
+        "The Wii U Eshop: Spieleliste wird vorbereitet...",
+        "The Wii U Eshop: preparazione elenco giochi...",
+        "The Wii U Eshop: preparando a lista de jogos...",
+        "The Wii U Eshop: spellijst voorbereiden...",
+        "The Wii U Eshop: ソフト一覧を準備中..."
+    },
+    [STR_NOTE_READ_ERR] = {
+        "The Wii U Eshop: error al leer los juegos",
+        "The Wii U Eshop: error reading games",
+        "The Wii U Eshop : erreur de lecture des jeux",
+        "The Wii U Eshop: Fehler beim Lesen der Spiele",
+        "The Wii U Eshop: errore nella lettura dei giochi",
+        "The Wii U Eshop: erro ao ler os jogos",
+        "The Wii U Eshop: fout bij het lezen van spellen",
+        "The Wii U Eshop: ソフトの読み込みエラー"
+    },
+    [STR_NOTE_READING] = {
+        "The Wii U Eshop: leyendo juegos %u/%u",
+        "The Wii U Eshop: reading games %u/%u",
+        "The Wii U Eshop : lecture des jeux %u/%u",
+        "The Wii U Eshop: lese Spiele %u/%u",
+        "The Wii U Eshop: lettura giochi %u/%u",
+        "The Wii U Eshop: lendo jogos %u/%u",
+        "The Wii U Eshop: spellen lezen %u/%u",
+        "The Wii U Eshop: ソフト読み込み中 %u/%u"
+    },
+    [STR_NOTE_ICONS] = {
+        "The Wii U Eshop: copiando iconos %u/%u",
+        "The Wii U Eshop: copying icons %u/%u",
+        "The Wii U Eshop : copie des icônes %u/%u",
+        "The Wii U Eshop: kopiere Symbole %u/%u",
+        "The Wii U Eshop: copia icone %u/%u",
+        "The Wii U Eshop: copiando ícones %u/%u",
+        "The Wii U Eshop: pictogrammen kopiëren %u/%u",
+        "The Wii U Eshop: アイコンをコピー中 %u/%u"
+    },
+    [STR_NOTE_SIZES] = {
+        "The Wii U Eshop: midiendo el tamaño de los juegos %u/%u",
+        "The Wii U Eshop: measuring game sizes %u/%u",
+        "The Wii U Eshop : mesure de la taille des jeux %u/%u",
+        "The Wii U Eshop: messe Spielgrößen %u/%u",
+        "The Wii U Eshop: calcolo dimensioni giochi %u/%u",
+        "The Wii U Eshop: medindo o tamanho dos jogos %u/%u",
+        "The Wii U Eshop: spelgroottes meten %u/%u",
+        "The Wii U Eshop: ソフト容量を計測中 %u/%u"
+    },
+    [STR_NOTE_LIST_READY] = {
+        "The Wii U Eshop: lista de juegos lista (%d)",
+        "The Wii U Eshop: game list ready (%d)",
+        "The Wii U Eshop : liste des jeux prête (%d)",
+        "The Wii U Eshop: Spieleliste bereit (%d)",
+        "The Wii U Eshop: elenco giochi pronto (%d)",
+        "The Wii U Eshop: lista de jogos pronta (%d)",
+        "The Wii U Eshop: spellijst gereed (%d)",
+        "The Wii U Eshop: ソフト一覧の準備完了 (%d)"
+    },
+    [STR_NOTE_LIST_FAIL] = {
+        "The Wii U Eshop: no se pudo leer la lista de juegos",
+        "The Wii U Eshop: could not read game list",
+        "The Wii U Eshop : impossible de lire la liste des jeux",
+        "The Wii U Eshop: Spieleliste konnte nicht gelesen werden",
+        "The Wii U Eshop: impossibile leggere l'elenco giochi",
+        "The Wii U Eshop: não foi possível ler a lista de jogos",
+        "The Wii U Eshop: kan spellijst niet lezen",
+        "The Wii U Eshop: ソフト一覧を読み込めませんでした"
+    }
+};
+
+const char *tr(StrKey key) {
+    if (key < 0 || key >= STR_COUNT) return "";
+    int l = current_lang_idx();
+    const char *s = STRINGS[key][l];
+    return (s && s[0]) ? s : STRINGS[key][LANG_EN];
+}

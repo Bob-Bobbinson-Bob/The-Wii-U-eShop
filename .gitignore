@@ -1,0 +1,96 @@
+# Build output
+build/
+obj/
+*.o
+*.d
+*.elf
+*.map
+*.wps
+*.strip.elf
+
+# Private keys and certificates: never publish
+*.key
+*.pem
+*.csr
+*.srl
+
+# Data of the running shop server (users, reviews, admin password hash, logs)
+shop_cache/
+*.log
+
+# Nintendo/third-party images: each user downloads them with tools/get_assets.py (not redistributed)
+shop/ninja/img/geisha/*.png
+shop/ninja/img/native/*.png
+shop/ninja/img/maintenance-banner.png
+native_assets/
+
+# Copyrighted store files stay out of git. They are packed into
+# store-pack/wiiu-eshop-store.pack (downloaded once by the plugin) or embedded when project-owned.
+shop/ninja/store/*
+!shop/ninja/store/store.js
+!shop/ninja/store/store.css
+!shop/ninja/store/js/
+shop/ninja/store/js/*
+!shop/ninja/store/js/store-adapter.js
+!shop/ninja/store/js/store-integration.js
+!shop/ninja/store/data/
+shop/ninja/store/data/*
+!shop/ninja/store/data/title_videos.json
+!shop/ninja/store/data/reviews.json
+
+# Built-in catalogue artwork (Nintendo icons): run tools/build_nus_art.py, not stored in git.
+# tools/gen_web_assets.py copies the icons to shop/ninja/store/art/ for the SD card.
+data/nus_art/
+
+# Old eShop-U logo assets, documentation screenshots and developer reference repos
+assets/
+docs/screenshots/
+refs/
+eshop-account-compat/
+
+# Programs uploaded to your own store
+shop/files/*
+!shop/files/.gitkeep
+shop/img/*
+!shop/img/.gitkeep
+
+# Old versions and temporary files
+*.bak
+*.backup
+*.tmp
+*.part
+tmp*/
+tmpclaude*/
+backups/
+
+# Editors and OS
+.vscode/
+.idea/
+shop/.surge/
+dist/
+**/.wrangler/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Catalog dumps and other build caches
+.cache/
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.env
+
+# Global admin (project owner only): the panel, its guide and its data stay private
+global/
+server/global_admin.py
+docs/GLOBAL_ADMIN.md
+
+# Console dumps for reverse engineering: system binaries and keys never go in git
+dumps/
+wiiudumps/
+
+# Global reviews server (owner only)
+reviews/
