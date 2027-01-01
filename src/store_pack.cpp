@@ -22,6 +22,8 @@
 #define PACK_FILE_FS   PACK_BASE_FS "/store.pack"
 #define PACK_PART_FS   PACK_BASE_FS "/store.pack.part"
 #define PACK_MARKER_FS PACK_STORE_FS "/.pack-ready"
+#define PACK_CP_A_FS   PACK_BASE_FS "/.store-unpack-a"
+#define PACK_CP_B_FS   PACK_BASE_FS "/.store-unpack-b"
 #define PACK_STACK_SIZE 0x10000
 
 // Same rules as store_rel_ok() in local_server.cpp: plain relative path below store/.
@@ -335,52 +337,178 @@ static bool ensure_parent_dirs(const char *rel) {
     return true;
 }
 
-static bool extract_pack(bool *paused) {
+// Unpack checkpoints: two small files are written in turn, so a power loss or a failed
+// write keeps the other (last good) checkpoint. Each stores the pack SHA, completed file
+// count, the pack position after that file, and that file's size and path. A checkpoint is
+// only used when its record is complete (newlines and END marker) and the file it names
+// still exists on the SD card with the same size.
+static int s_cpNext = 0;
+
+static bool checkpoint_load_slot(const char *path, uint32_t *count, uint32_t *offset,
+                                 uint32_t *lastSize, char *lastRel, size_t relCap) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    char sha[96], nums[256], end[16];
+    bool ok = fgets(sha, sizeof(sha), f) != nullptr && fgets(nums, sizeof(nums), f) != nullptr &&
+              fgets(end, sizeof(end), f) != nullptr;
+    fclose(f);
+    if (!ok || !strchr(sha, '\n') || !strchr(nums, '\n') || !strchr(end, '\n')) return false;
+    char *nl = strpbrk(sha, "\r\n");
+    if (nl) *nl = '\0';
+    if (strcmp(sha, STORE_PACK_SHA256) != 0) return false;
+    nl = strpbrk(end, "\r\n");
+    if (nl) *nl = '\0';
+    if (strcmp(end, "END") != 0) return false;
+    unsigned c = 0, o = 0, sz = 0;
+    char rel[128] = "";
+    if (sscanf(nums, "%u %u %u %127s", &c, &o, &sz, rel) != 4) return false;
+    if (c > (unsigned) STORE_PACK_FILES || o > (unsigned) STORE_PACK_SIZE) return false;
+    if (c == 0) {
+        if (o != 8 || sz != 0 || strcmp(rel, "-") != 0) return false;
+    } else {
+        if (o <= 8 || !pack_path_ok(rel)) return false;
+        char fp[256];
+        if (snprintf(fp, sizeof(fp), PACK_STORE_FS "/%s", rel) >= (int) sizeof(fp)) return false;
+        struct stat st;
+        if (stat(fp, &st) != 0 || st.st_size < 0 || (uint32_t) st.st_size != sz) return false;
+    }
+    if (lastRel && relCap) snprintf(lastRel, relCap, "%s", rel);
+    *count = c;
+    *offset = o;
+    *lastSize = sz;
+    return true;
+}
+
+static bool checkpoint_best(uint32_t *count, uint32_t *offset, uint32_t *lastSize,
+                            char *lastRel, size_t relCap) {
+    uint32_t ca = 0, oa = 0, sa = 0, cb = 0, ob = 0, sb = 0;
+    char ra[128] = "", rb[128] = "";
+    bool va = checkpoint_load_slot(PACK_CP_A_FS, &ca, &oa, &sa, ra, sizeof(ra));
+    bool vb = checkpoint_load_slot(PACK_CP_B_FS, &cb, &ob, &sb, rb, sizeof(rb));
+    if (!va && !vb) {
+        s_cpNext = 0;
+        return false;
+    }
+    if (va && (!vb || ca >= cb)) {
+        *count = ca;
+        *offset = oa;
+        *lastSize = sa;
+        if (lastRel && relCap) snprintf(lastRel, relCap, "%s", ra);
+        s_cpNext = 1; // write the next checkpoint to the other slot
+    } else {
+        *count = cb;
+        *offset = ob;
+        *lastSize = sb;
+        if (lastRel && relCap) snprintf(lastRel, relCap, "%s", rb);
+        s_cpNext = 0;
+    }
+    return true;
+}
+
+static bool checkpoint_save(uint32_t count, uint32_t offset, uint32_t lastSize, const char *lastRel) {
+    if (count > (uint32_t) STORE_PACK_FILES || offset > (uint32_t) STORE_PACK_SIZE) return false;
+    const char *rel = "-";
+    if (count > 0) {
+        if (!lastRel || !pack_path_ok(lastRel)) return false;
+        rel = lastRel;
+    }
+    const char *path = s_cpNext ? PACK_CP_B_FS : PACK_CP_A_FS;
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    bool ok = fprintf(f, "%s\n%u %u %u %s\nEND\n", STORE_PACK_SHA256, (unsigned) count, (unsigned) offset,
+                      (unsigned) lastSize, rel) > 0;
+    ok = fclose(f) == 0 && ok;
+    if (ok) s_cpNext ^= 1;
+    return ok;
+}
+
+static bool checkpoint_flush(uint32_t *savedCount, uint32_t *savedOff, uint32_t count, uint32_t offset,
+                             uint32_t lastSize, const char *lastRel) {
+    if (count == *savedCount && offset == *savedOff) return true;
+    if (!checkpoint_save(count, offset, lastSize, lastRel)) return false;
+    *savedCount = count;
+    *savedOff = offset;
+    return true;
+}
+
+static void checkpoint_clear() {
+    remove(PACK_CP_A_FS);
+    remove(PACK_CP_B_FS);
+    s_cpNext = 0;
+}
+
+static bool extract_pack_pass(bool *paused, bool *restart) {
     if (paused) *paused = false;
+    if (restart) *restart = false;
     FILE *in = fopen(PACK_FILE_FS, "rb");
     if (!in) return false;
     uint8_t head[8];
     bool ok = fread(head, 1, 8, in) == 8 && memcmp(head, STORE_PACK_MAGIC, 8) == 0;
     uint8_t tmp[8192];
     s_lastDir[0] = '\0';
-    int count = 0;
     const uint32_t totalFiles = (uint32_t) STORE_PACK_FILES;
+    uint32_t resumeCount = 0, resumeOffset = 8, lastSize = 0;
+    char lastRel[128] = "";
+    if (ok && checkpoint_best(&resumeCount, &resumeOffset, &lastSize, lastRel, sizeof(lastRel))) {
+        if (fseek(in, (long) resumeOffset, SEEK_SET) != 0) {
+            checkpoint_clear();
+            resumeCount = 0;
+            resumeOffset = 8;
+            lastSize = 0;
+            lastRel[0] = '\0';
+            fseek(in, 8, SEEK_SET);
+        }
+    }
+    uint32_t doneCount = resumeCount;
+    uint32_t doneOff = resumeOffset; // pack position after the last completed file
+    uint32_t savedCount = resumeCount, savedOff = resumeOffset;
+    OSTime lastSaveT = OSGetTime();
     __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
-    phase_set(STORE_PACK_PHASE_UNPACK, 0, totalFiles);
+    phase_set(STORE_PACK_PHASE_UNPACK, doneCount, totalFiles);
     note_update(true);
     OSTime t0 = OSGetTime();
+    bool parseError = false;
     while (ok) {
         if (!keep_going()) {
+            checkpoint_flush(&savedCount, &savedOff, doneCount, doneOff, lastSize, lastRel);
             if (paused) *paused = true;
             ok = false;
             break;
         }
         uint8_t lenb[2], sizeb[4];
         if (fread(lenb, 1, 2, in) != 2) {
+            parseError = true;
             ok = false;
             break;
         }
         uint16_t plen = rd16(lenb);
         if (plen == 0) {
-            if (fgetc(in) != EOF) ok = false;
+            if (fgetc(in) != EOF) {
+                parseError = true;
+                ok = false;
+            }
             break;
         }
         char rel[128];
         if (plen >= sizeof(rel) || fread(rel, 1, plen, in) != plen) {
+            parseError = true;
             ok = false;
             break;
         }
         rel[plen] = '\0';
         if (!pack_path_ok(rel)) {
+            parseError = true;
             ok = false;
             break;
         }
         if (fread(sizeb, 1, 4, in) != 4) {
+            parseError = true;
             ok = false;
             break;
         }
         uint32_t size = rd32(sizeb);
         if (size > 16u * 1024u * 1024u) {
+            parseError = true;
             ok = false;
             break;
         }
@@ -390,6 +518,7 @@ static bool extract_pack(bool *paused) {
         }
         char dest[256];
         if (snprintf(dest, sizeof(dest), PACK_STORE_FS "/%s", rel) >= (int) sizeof(dest)) {
+            parseError = true;
             ok = false;
             break;
         }
@@ -402,12 +531,19 @@ static bool extract_pack(bool *paused) {
         bool wok = true;
         while (left > 0) {
             if (!keep_going()) {
+                // This file is only partly written and is not in the checkpoint yet.
+                checkpoint_flush(&savedCount, &savedOff, doneCount, doneOff, lastSize, lastRel);
                 if (paused) *paused = true;
                 wok = false;
                 break;
             }
             uint32_t want = left < (uint32_t) sizeof(tmp) ? left : (uint32_t) sizeof(tmp);
-            if (fread(tmp, 1, want, in) != want || fwrite(tmp, 1, want, out) != want) {
+            if (fread(tmp, 1, want, in) != want) {
+                parseError = true;
+                wok = false;
+                break;
+            }
+            if (fwrite(tmp, 1, want, out) != want) {
                 wok = false;
                 break;
             }
@@ -418,25 +554,55 @@ static bool extract_pack(bool *paused) {
             ok = false;
             break;
         }
-        count++;
-        const uint32_t done = (uint32_t) count;
-        if (done == totalFiles) {
+        doneCount++;
+        snprintf(lastRel, sizeof(lastRel), "%s", rel);
+        lastSize = size;
+        long pos = ftell(in);
+        if (pos >= 0) doneOff = (uint32_t) pos;
+        OSTime now = OSGetTime();
+        if (doneCount == totalFiles) {
             __atomic_store_n(&s_etaSec, 0, __ATOMIC_SEQ_CST);
-        } else if (done >= 16) { // estimate from the average unpack speed
-            const uint64_t ms = OSTicksToMilliseconds(OSGetTime() - t0);
-            if (ms >= 1000) {
-                const uint64_t remain = totalFiles > done ? totalFiles - done : 0;
-                uint64_t eta = remain * (ms / 1000) / done;
-                if (eta > 0) eta++;
-                if (eta > 86400) eta = 86400;
-                __atomic_store_n(&s_etaSec, (uint32_t) eta, __ATOMIC_SEQ_CST);
+        } else {
+            const uint32_t sessionDone = doneCount - resumeCount;
+            if (sessionDone >= 16) { // estimate from the average speed of this attempt
+                const uint64_t ms = OSTicksToMilliseconds(now - t0);
+                if (ms >= 1000) {
+                    const uint64_t remain = totalFiles > doneCount ? totalFiles - doneCount : 0;
+                    uint64_t eta = remain * (ms / 1000) / sessionDone;
+                    if (eta > 0) eta++;
+                    if (eta > 86400) eta = 86400;
+                    __atomic_store_n(&s_etaSec, (uint32_t) eta, __ATOMIC_SEQ_CST);
+                }
             }
         }
-        phase_set(STORE_PACK_PHASE_UNPACK, done, totalFiles);
+        phase_set(STORE_PACK_PHASE_UNPACK, doneCount, totalFiles);
         note_update(false);
+        if (doneCount < totalFiles &&
+            (doneCount - savedCount >= 32 || OSTicksToMilliseconds(now - lastSaveT) >= 2000)) {
+            if (checkpoint_flush(&savedCount, &savedOff, doneCount, doneOff, lastSize, lastRel)) lastSaveT = now;
+        }
     }
     fclose(in);
-    if (ok && count != STORE_PACK_FILES) ok = false;
+    if (ok && doneCount != totalFiles) {
+        parseError = true;
+        ok = false;
+    }
+    if (!ok) checkpoint_flush(&savedCount, &savedOff, doneCount, doneOff, lastSize, lastRel);
+    if (restart) {
+        *restart = (!ok && !(paused && *paused) && parseError && resumeCount > 0 && doneCount == resumeCount);
+    }
+    return ok;
+}
+
+static bool extract_pack(bool *paused) {
+    bool restart = false;
+    bool ok = extract_pack_pass(paused, &restart);
+    if (!ok && restart) {
+        diag("store-pack: unpack checkpoint did not match, unpacking from the start");
+        checkpoint_clear();
+        if (paused) *paused = false;
+        ok = extract_pack_pass(paused, &restart); // fresh start
+    }
     return ok;
 }
 
@@ -452,6 +618,7 @@ static int finish_setup() {
     }
     remove(PACK_FILE_FS);
     remove(PACK_PART_FS);
+    checkpoint_clear();
     __atomic_store_n(&s_failed, false, __ATOMIC_SEQ_CST);
     progress_ready();
     __atomic_store_n(&s_ready, true, __ATOMIC_SEQ_CST);
@@ -499,6 +666,7 @@ static int setup_once() {
         }
         __atomic_store_n(&s_packVerified, false, __ATOMIC_SEQ_CST);
         remove(PACK_FILE_FS);
+        checkpoint_clear();
         progress_clear();
     }
 
@@ -529,6 +697,7 @@ static int setup_once() {
         // A full-size file that failed the check, or a file that is too big,
         // cannot be resumed. A smaller .part file stays for Range resume.
         remove(PACK_PART_FS);
+        checkpoint_clear();
         partSize = 0;
         progress_clear();
     }
@@ -547,6 +716,7 @@ static int setup_once() {
         // A partial file from an older/different pack can make the server reject the Range request.
         if (partSize > 0 && (status == 416 || r == HTTPS_FILE_TOO_BIG)) {
             remove(PACK_PART_FS);
+            checkpoint_clear();
             progress_clear();
         }
         diag("store-pack: download failed (%d, HTTP %d, detail %d)", r, status, detail);
@@ -569,6 +739,7 @@ static int setup_once() {
     if (!hashOk) {
         diag("store-pack: SHA-256 mismatch after download");
         remove(PACK_PART_FS);
+        checkpoint_clear();
         progress_clear();
         return -1;
     }
@@ -624,6 +795,7 @@ void store_pack_start() {
     if (marker_matches()) {
         remove(PACK_FILE_FS);
         remove(PACK_PART_FS);
+        checkpoint_clear();
         __atomic_store_n(&s_failed, false, __ATOMIC_SEQ_CST);
         progress_ready();
         __atomic_store_n(&s_ready, true, __ATOMIC_SEQ_CST);
