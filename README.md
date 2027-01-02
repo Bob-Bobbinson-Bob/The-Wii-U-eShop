@@ -13,11 +13,11 @@ See the announcement video below.
 * No NNID or PNID needed to access this eShop
 
 ## Installation guide
-A modded Wii U with Aroma CFW is required to use this (other CFW's such as Tirumisu are untested).
+A modded Wii U with an internet connection and Aroma CFW is required to use this (other CFW's such as Tirumisu are untested).
 1. Grab the latest wiiu-eshop.wps GitHub release as well as your Wii U's SD card
 2. Copy it to the wiiu/environments/aroma/plugins/ folder on your SD card
 3. Plug your SD card into your Wii U and turn it on. On the first start, keep the console connected to the Internet on the Wii U Home Menu until the setup notification says the store is ready. The small core file is about 11 MB and downloads first; the extra artwork (about 63 MB) downloads in the background and the eShop stays usable meanwhile.
-4. You now have a working Wii U eShop. :)
+4. After the artwork downloading, you now have a fully working Wii U eShop. :)
 
 On the first start, the plugin downloads two indexed store files from this repository and saves them on the SD card: `store-core.pack` (about 11 MB) and `store-art.pack` (about 63 MB). The SD card needs at least 100 MB free for this one-time setup. Only `wiiu-eshop.wps` is in the GitHub release; both packs are in `store-pack/` in the repository.
 
