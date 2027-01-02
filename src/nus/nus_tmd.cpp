@@ -1,7 +1,7 @@
 /*
  * Derived from NUSspli (https://github.com/V10lator/NUSspli), GPLv3.
  * Copyright (c) 2019-2020 Pokes303, 2020-2024 V10lator.
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3.
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3.
  */
 #include "nus_tmd.h"
 
@@ -77,6 +77,10 @@ bool nus_tmd_parse(const uint8_t *data, uint32_t size, NusTitleMeta *out, const 
         }
         contents += csize;
         if (nus_content_hashed(c)) h3 += nus_h3_size(csize);
+    }
+    if (nus_tmd_boot_index(h) >= n) {
+        if (why) *why = "boot-index";
+        return false;
     }
 
     if (out) {

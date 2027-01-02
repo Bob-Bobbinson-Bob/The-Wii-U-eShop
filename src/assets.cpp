@@ -24,7 +24,7 @@
 // only has to carry them: whatever arrives is checked before it is saved.
 // ---------------------------------------------------------------------------
 #define IMG_FS "fs:/vol/external01/wiiu/wiiu-eshop/img"
-#define ARCHIVE_HOST "raw.githubusercontent.com"
+#define IMG_HOST "raw.githubusercontent.com"
 #define ARCHIVE_PATH "/Greeeeen-lol/Greeeeen-lol.github.io/main/geisha_wup.cdn.nintendo.net/geisha-wup.cdn.nintendo.net/"
 
 struct Item {
@@ -103,12 +103,14 @@ static int count_missing() {
 }
 
 static int read_all(const char *path, uint8_t *buf, int cap) {
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size <= 0 || st.st_size > cap) return -1;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    int n = (int) fread(buf, 1, (size_t) cap, f);
-    bool more = n == cap && fgetc(f) != EOF;
+    int n = (int) fread(buf, 1, (size_t) st.st_size, f);
+    bool bad = n != (int) st.st_size || ferror(f); // a short read is not a valid PNG
     fclose(f);
-    return more ? -1 : n;
+    return bad ? -1 : n;
 }
 
 static void load_all() {
@@ -355,7 +357,7 @@ static bool download(const Item &it, uint8_t *buf, int cap) {
     char path[300];
     snprintf(path, sizeof(path), ARCHIVE_PATH "%s", it.src);
     int detail = 0;
-    int n = https_get(ARCHIVE_HOST, path, buf, cap, &detail, keep_going);
+    int n = https_get(IMG_HOST, path, buf, cap, &detail, keep_going);
     if (n < 0) { status("error %s: download failed at step %d (-0x%04X)", it.name, n, detail < 0 ? -detail : 0); return false; }
     if (detail != 200 || n == 0) { status("error %s: HTTP %d", it.name, detail); return false; }
     if (s_paused || !s_run) return false; // do not begin an SD write after an applet requested pause
@@ -425,7 +427,7 @@ static int assets_main(int, const char **) {
             continue;
         }
         s_statusLen = 0;
-        status("The Wii U Eshop: original eShop images (personal use)");
+        status("The Wii U eShop: original eShop images (personal use)");
         int made = work_round();
         madeAny |= made > 0;
         if (s_paused || !s_run) {
@@ -461,7 +463,7 @@ void assets_start() {
         s_run = false;
         return;
     }
-    OSSetThreadName(&s_thread, "The Wii U Eshop assets");
+    OSSetThreadName(&s_thread, "The Wii U eShop assets");
     OSResumeThread(&s_thread);
     s_started = true;
 }

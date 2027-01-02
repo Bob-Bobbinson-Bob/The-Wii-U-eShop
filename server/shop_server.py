@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-The Wii U Eshop - static server for the custom eShop page.
+The Wii U eShop - static server for the custom eShop page.
 
-The Wii U Eshop plugin (v11) makes the native eShop applet load
+The Wii U eShop plugin (v11) makes the native eShop applet load
     http://<this PC>/ninja/wood_index.html?...
 This server serves the files in ../shop/ over plain HTTP. No DNS, no TLS:
 the console keeps its normal DNS and Pretendo keeps working for everything else.
@@ -45,6 +45,7 @@ BASE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 ROOT = os.path.join(BASE, "shop")
 LOG = os.path.join(BASE, "shop_requests.log")
 CACHE = os.path.join(BASE, "shop_cache")
+TITLE_ART_CACHE = os.path.join(CACHE, "title-art")   # /title-art/ images fetched from Nintendo's CDN
 MII_CACHE = os.path.join(CACHE, "mii")
 CONSOLE_FILE = os.path.join(CACHE, "console.txt")      # last console IP seen
 BGM_PENDING = os.path.join(CACHE, "bgm_pending.txt")   # music chosen but not yet written to the console
@@ -56,7 +57,7 @@ ZLIB_HDR = bytes((0x78, 0xDA))
 INI_PATH = "/fs/vol/external01/wiiu/wiiu-eshop.ini"      # plugin config on the console SD
 ACT_DIR = "/storage_mlc/usr/save/system/act"            # account folders on the console
 BGM_ALLOWED = ("BGM_WOOD_MAIN", "BGM_WOOD_SETTING", "BGM_WOOD_BOOT_0")
-GLOBAL_HOST = os.environ.get("WIIUESHOP_GLOBAL", "eshop-u.surge.sh")    # global The Wii U Eshop site (default store, global apps and news)
+GLOBAL_HOST = os.environ.get("WIIUESHOP_GLOBAL", "eshop-u.surge.sh")    # global The Wii U eShop site (default store, global apps and news)
 PLUGIN_UPDATE_REPO = "eithancrea-true/wiiu-eshop"
 PLUGIN_UPDATE_DIR = os.path.join(CACHE, "plugin_update")
 PLUGIN_UPDATE_FILE = os.path.join(PLUGIN_UPDATE_DIR, "wiiu-eshop.wps")
@@ -434,10 +435,14 @@ class ShopHandler(SimpleHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        # Global The Wii U Eshop site (apps and news for everyone). On the console the plugin answers
+        # Global The Wii U eShop site (apps and news for everyone). On the console the plugin answers
         # /__global__/ itself; this copy is for testing the page on the PC.
         if self.path.startswith("/__global__/") and ".." not in self.path:
             self.serve_remote(GLOBAL_HOST, self.path[len("/__global__"):])
+            return
+        m = re.match(r"^/title-art/([0-9a-f]{64}\.(?:jpg|png))$", urlsplit(self.path).path, re.I)
+        if m:
+            self.serve_title_art(m.group(1).lower())
             return
         m = re.match(r"^/__kanzashi__/i/([0-9a-f]{64}\.jpg)$", urlsplit(self.path).path, re.I)
         if m:
@@ -562,6 +567,55 @@ class ShopHandler(SimpleHTTPRequestHandler):
                 write_json(REVIEWS, data)
         self.send_json({"ok": 1, "me": {"pid": me[1], "name": me[2]} if me else None, "reviews": review_list(item, me)})
 
+    def serve_title_art(self, name):
+        """PC preview: cache /title-art/ images from Nintendo's CDN and serve them locally."""
+        self._title_art_ok = False
+        if not re.match(r"^[0-9a-f]{64}\.(?:jpg|png)$", name):
+            self.send_error(404, "title art not found")
+            return
+        path = os.path.join(TITLE_ART_CACHE, name)
+        body = None
+        if os.path.isfile(path):
+            try:
+                with open(path, "rb") as f:
+                    body = f.read()
+            except OSError:
+                body = None
+        if body is None:
+            import urllib.error
+            import urllib.request
+            req = urllib.request.Request("https://kanzashi-wup.cdn.nintendo.net/i/" + name,
+                                         headers={"User-Agent": "The Wii U eShop"})
+            try:
+                # The CDN sends an incomplete CA chain; the image bytes are checked below.
+                ctx = ssl._create_unverified_context()
+                with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+                    body = r.read(4 * 1024 * 1024 + 1)
+            except urllib.error.HTTPError as e:
+                self.send_error(404 if e.code in (404, 410) else 502, "title art unavailable")
+                return
+            except Exception as e:
+                self.send_error(502, "title art unavailable: %s" % e)
+                return
+            if not body or len(body) > 4 * 1024 * 1024 or not (body.startswith(b"\xff\xd8\xff") or body.startswith(PNG_SIG)):
+                self.send_error(502, "title art invalid")
+                return
+            try:
+                os.makedirs(TITLE_ART_CACHE, exist_ok=True)
+                tmp = path + ".part.%d" % threading.get_ident()
+                with open(tmp, "wb") as f:
+                    f.write(body)
+                os.replace(tmp, path)
+            except OSError as e:
+                say("[title-art] cache write failed: %s" % e)
+        ctype = "image/png" if name.endswith(".png") else "image/jpeg"
+        self._title_art_ok = True
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def serve_remote(self, host, path):
         import urllib.request
         try:
@@ -581,7 +635,12 @@ class ShopHandler(SimpleHTTPRequestHandler):
         # Keep static art reusable as pages are redrawn; API and HTML responses stay fresh.
         parsed = urlsplit(self.path)
         path = parsed.path.lower()
-        if (path.startswith(("/ninja/img/", "/img/", "/__kanzashi__/i/", "/ninja/art/")) and
+        if path.startswith("/title-art/") and path.endswith((".jpg", ".png")):
+            if getattr(self, "_title_art_ok", False):
+                self.send_header("Cache-Control", "public, max-age=86400")
+            else:
+                self.send_header("Cache-Control", "no-store, max-age=0")
+        elif (path.startswith(("/ninja/img/", "/img/", "/__kanzashi__/i/", "/ninja/art/")) and
                 path.endswith((".png", ".svg", ".jpg", ".jpeg", ".gif", ".webp", ".ico"))):
             self.send_header("Cache-Control", "public, max-age=86400")
         elif path in ("/archived-videos.json", "/title-videos.json", "/reviews.json"):
@@ -617,7 +676,7 @@ def main():
     os.makedirs(MII_CACHE, exist_ok=True)
     httpd = ThreadingHTTPServer(("0.0.0.0", port), ShopHandler)
     print("=" * 60)
-    print("The Wii U Eshop shop server")
+    print("The Wii U eShop shop server")
     print("Serving: %s" % ROOT)
     print("Listening on port %d  (Ctrl+C to stop)" % port)
     print("Test from the PC: http://localhost:%d/ninja/wood_index.html" % port)

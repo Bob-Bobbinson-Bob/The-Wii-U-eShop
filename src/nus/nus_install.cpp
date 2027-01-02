@@ -1,7 +1,7 @@
 /*
  * Derived from NUSspli (https://github.com/V10lator/NUSspli), GPLv3.
  * Copyright (c) 2019-2020 Pokes303, 2020-2024 V10lator.
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3.
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3.
  */
 #include "nus_install.h"
 
@@ -17,9 +17,9 @@
 #include <cstring>
 
 // NUSspli installs from a folder holding title.tmd/title.tik/title.cert and the contents.
-// The Wii U Eshop stages on the SD card; IOSU reads it through /vol/external01, and when that volume
+// The Wii U eShop stages on the SD card; IOSU reads it through /vol/external01, and when that volume
 // is not visible to MCP the SD is mounted a second time under a Mocha name (the same trick
-// The Wii U Eshop already uses when it installs through MCP).
+// The Wii U eShop already uses when it installs through MCP).
 #define NUS_MOUNT_NAME "wiueshop_nus"
 #define NUS_MOUNT_VOL  "/vol/wiueshop_nus"
 
@@ -199,9 +199,10 @@ int nus_install_title(const char *rel_dir, uint64_t tid, bool to_usb, NusInstall
     memset(&ti, 0, sizeof(ti));
 
     r = MCP_InstallGetInfo(h, path, &info);
-    bool mounted = false;
+    bool mounted = false, mochaInit = false;
     if (r != 0) {
         if (Mocha_InitLibrary() == MOCHA_RESULT_SUCCESS) {
+            mochaInit = true;
             if (Mocha_MountFS(NUS_MOUNT_NAME, "/dev/sdcard01", NUS_MOUNT_VOL) == MOCHA_RESULT_SUCCESS) {
                 mounted = true;
                 snprintf(path, sizeof(path), NUS_MOUNT_VOL "/%s", rel_dir);
@@ -210,7 +211,7 @@ int nus_install_title(const char *rel_dir, uint64_t tid, bool to_usb, NusInstall
         }
         if (r != 0) {
             if (mounted) Mocha_UnmountFS(NUS_MOUNT_NAME);
-            if (mounted) Mocha_DeInitLibrary();
+            if (mochaInit) Mocha_DeInitLibrary(); // also when MountFS failed
             MCP_Close(h);
             if (err) snprintf(err, err_size, "info");
             if (msg) snprintf(msg, msg_size, "MCP_InstallGetInfo(%s): %#010x", path, (unsigned) r);
@@ -220,10 +221,8 @@ int nus_install_title(const char *rel_dir, uint64_t tid, bool to_usb, NusInstall
 
     r = MCP_InstallTitleAsync(h, path, &ti);
     if (r != 0) {
-        if (mounted) {
-            Mocha_UnmountFS(NUS_MOUNT_NAME);
-            Mocha_DeInitLibrary();
-        }
+        if (mounted) Mocha_UnmountFS(NUS_MOUNT_NAME);
+        if (mochaInit) Mocha_DeInitLibrary();
         MCP_Close(h);
         if (err) snprintf(err, err_size, "install");
         if (msg) snprintf(msg, msg_size, "MCP_InstallTitleAsync: %#010x", (unsigned) r);
@@ -252,10 +251,8 @@ int nus_install_title(const char *rel_dir, uint64_t tid, bool to_usb, NusInstall
     memset(&after, 0, sizeof(after));
     bool ok = MCP_GetTitleInfo(h, tid, &after) == 0;
     MCP_Close(h);
-    if (mounted) {
-        Mocha_UnmountFS(NUS_MOUNT_NAME);
-        Mocha_DeInitLibrary();
-    }
+    if (mounted) Mocha_UnmountFS(NUS_MOUNT_NAME);
+    if (mochaInit) Mocha_DeInitLibrary();
     if (!ok) {
         if (err) snprintf(err, err_size, "not-installed");
         if (msg) snprintf(msg, msg_size, "MCP did not report %016llx as installed", (unsigned long long) tid);

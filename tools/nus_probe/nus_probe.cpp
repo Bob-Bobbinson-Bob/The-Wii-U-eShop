@@ -1,4 +1,4 @@
-// Host-side protocol test for The Wii U Eshop NUS backend (the NUSspli-derived core in src/nus).
+// Host-side protocol test for The Wii U eShop NUS backend (the NUSspli-derived core in src/nus).
 //
 // It speaks the same NUS protocol as src/nus/nus_net.cpp (plain HTTP to the CCS CDN) and uses
 // the *real* backend code to parse the title: src/nus/nus_tmd.cpp and src/sha256.cpp are

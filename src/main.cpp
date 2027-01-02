@@ -1,5 +1,5 @@
 /**
- * The Wii U Eshop - v12
+ * The Wii U eShop - v12
  *
  * Makes the native Wii U eShop applet load our own page instead of the
  * Pretendo "eShop not available" page.
@@ -29,6 +29,7 @@
 #include "assets.h"
 #include "store_pack.h"
 #include "sdfs.h"
+#include "launch_marker.h"
 #include "account_compat.h"
 
 #include <wups.h>
@@ -57,7 +58,7 @@
 #include <cstdlib>
 #include <cstring>
 
-WUPS_PLUGIN_NAME("The Wii U Eshop");
+WUPS_PLUGIN_NAME("The Wii U eShop");
 WUPS_PLUGIN_DESCRIPTION("Native eShop applet with custom content");
 WUPS_PLUGIN_VERSION("v1.0.0");
 WUPS_PLUGIN_AUTHOR("Bob Bobbinson");
@@ -89,7 +90,7 @@ static const char URL_NINTENDO[] = "https://ninja.wup.shop.nintendo.net/ninja/wo
 static const char URL_PRETENDO[] = "http://samurai.wup.shop.pretendo.cc/ninja/wood_index.html?";
 static_assert(sizeof(URL_NINTENDO) == sizeof(URL_PRETENDO), "url sizes");
 static constexpr size_t URL_SIZE = sizeof(URL_PRETENDO); // 59, includes the NUL
-static const char URL_PATH[] = "/ninja/wood_index.html?";
+static const char URL_PATH[] = "/ninja/b202/wood_index.html?"; // path tag: bypass cached old page/JS
 
 static const eshop_allowlist ALLOW_NINTENDO = {
         "https", "samurai.wup.shop.nintendo.net", "", {1, 1, 1, 1, 0}};
@@ -177,7 +178,7 @@ void account_compat_log_eshop(const char *fmt, ...) {
 // Ini
 // ---------------------------------------------------------------------------
 static const char DEFAULT_INI[] =
-        "# The Wii U Eshop configuration\n"
+        "# The Wii U eShop configuration\n"
         "# The store page and the Wii U catalogue ship in the plugin. No server is needed.\n"
         "# Catalogue region: auto (this console), usa, eur or jpn\n"
         "region=auto\n"
@@ -335,7 +336,7 @@ int ini_set(const char *in, const char *key, const char *value, char *out, int o
 // and any custom comments intact. The migration is idempotent and runs when the config is read.
 static int englishize_ini_comments(const char *in, char *out, int outSize) {
     static const char *const oldText[] = {
-        "# The Wii U Eshop - configuracion", "# 1 = activo, 0 = no tocar la eShop",
+        "# The Wii U eShop - configuracion", "# 1 = activo, 0 = no tocar la eShop",
         "# 1 = reemplazar tambien la eShop real de Nintendo (cuando Inkay/Pretendo esta apagado)",
         "# Musica de fondo: auto (por temporada, archivos en wiiu/wiiu-eshop/music), BGM_WOOD_MAIN,",
         "# BGM_WOOD_SETTING, BGM_WOOD_BOOT_0 o sd:<nombre> (wiiu/wiiu-eshop/music/<nombre>.bfstm)",
@@ -344,7 +345,7 @@ static int englishize_ini_comments(const char *in, char *out, int outSize) {
         "# Musica de fondo: BGM_WOOD_MAIN, BGM_WOOD_SETTING o BGM_WOOD_BOOT_0",
     };
     static const char *const newText[] = {
-        "# The Wii U Eshop configuration", "# 1 = enabled, 0 = leave the eShop unchanged",
+        "# The Wii U eShop configuration", "# 1 = enabled, 0 = leave the eShop unchanged",
         "# Old setting (ignored): the Nintendo eShop page is always replaced",
         "# Background music: auto (seasonal files in wiiu/wiiu-eshop/music), BGM_WOOD_MAIN,",
         "# BGM_WOOD_SETTING, BGM_WOOD_BOOT_0, or sd:<name> (wiiu/wiiu-eshop/music/<name>.bfstm)",
@@ -661,6 +662,7 @@ static bool kernel_write(uint32_t dst, const void *src_stack, size_t len) {
 static uint32_t g_spot[MAX_SPOTS];
 static uint8_t g_spot_kind[MAX_SPOTS]; // 0 = url, 1 = allowlist
 static volatile int g_spots = 0;
+static volatile uint32_t g_quickUrls = 0; // URL (not allowlist) spots rewritten by quick_rewrite
 static char g_url_written[URL_SIZE];           // URL written in the previous launch ("" = none)
 static eshop_allowlist g_allow_written;
 
@@ -672,9 +674,15 @@ static void add_spot(uint32_t addr, int kind) {
 // True when a remembered spot holds the original URL again: the applet was loaded anew without
 // opening initial.oma. Only used once per eShop instance (see after_open), because the original
 // URL also reappears while the eShop closes.
+static bool spot_mapped(uint32_t addr, size_t len) {
+    return addr != 0 && OSEffectiveToPhysical(addr) != 0 &&
+           OSEffectiveToPhysical(addr + (uint32_t) len - 1u) != 0;
+}
+
 static bool original_url_back() {
     for (int i = 0; i < g_spots; i++) {
         if (g_spot_kind[i] != 0) continue;
+        if (!spot_mapped(g_spot[i], URL_SIZE)) continue;
         const void *a = (const void *) g_spot[i];
         if (memcmp(a, URL_PRETENDO, URL_SIZE) == 0) return true;
         if (memcmp(a, URL_NINTENDO, URL_SIZE) == 0) return true;
@@ -691,10 +699,14 @@ static uint32_t quick_rewrite() {
     uint32_t n = 0;
     for (int i = 0; i < g_spots; i++) {
         const void *a = (const void *) g_spot[i];
+        size_t len = g_spot_kind[i] == 0 ? URL_SIZE : sizeof(eshop_allowlist);
+        if (!spot_mapped(g_spot[i], len)) continue;
         if (g_spot_kind[i] == 0) {
             if (memcmp(a, URL_PRETENDO, URL_SIZE) == 0 || memcmp(a, URL_NINTENDO, URL_SIZE) == 0 ||
-                (g_url_written[0] && memcmp(a, g_url_written, URL_SIZE) == 0))
-                n += kernel_write(g_spot[i], url_new, URL_SIZE) ? 1 : 0;
+                (g_url_written[0] && memcmp(a, g_url_written, URL_SIZE) == 0)) {
+                bool wrote = kernel_write(g_spot[i], url_new, URL_SIZE);
+                if (wrote) { n++; g_quickUrls = g_quickUrls + 1; }
+            }
         } else {
             if (memcmp(a, &ALLOW_PRETENDO, sizeof(eshop_allowlist)) == 0 ||
                 memcmp(a, &ALLOW_NINTENDO, sizeof(eshop_allowlist)) == 0 ||
@@ -801,6 +813,7 @@ static void trace_open(const char *path, char kind) {
 static OSTime g_initial_at = 0;          // last launch started by initial.oma
 static volatile uint32_t g_setup_inst = 0; // eShop instance in which the last launch was set up
 static volatile uint32_t g_sockfix_inst = 0; // eShop instance in which the socket-init host fix ran
+static uint32_t g_connLog = 0;              // diag budget: browser connections to the local store port
 
 // A launch is set up:
 //   - on initial.oma, which only a real start opens (the sync/async pair of the same open, a few
@@ -809,66 +822,110 @@ static volatile uint32_t g_sockfix_inst = 0; // eShop instance in which the sock
 //     open initial.oma). The instance changes only when the Wii U Menu gets the screen back, so
 //     the files the eShop opens while it closes can no longer look like a new launch.
 // Everything done here runs inside the eShop's own FSOpenFile call: no SD access, no waiting.
-static void after_open(const char *path) {
-    if (!path || g_scanning || local_server_own_thread()) return;
-    bool initial = strstr(path, "content/initial.oma") != nullptr;
-    if (initial && g_initial_at != 0 && OSTicksToMilliseconds(OSGetTime() - g_initial_at) < 3000) return;
-    bool fresh = !initial && g_setup_inst != g_es_instance && g_spots > 0 && original_url_back();
-    // initial.oma means a new eShop process. If the Wii U Menu did not report a close since the
-    // last setup (its hook did not run), everything from before belongs to a dead process anyway.
-    if (initial && g_setup_inst == g_es_instance) local_server_on_applet_closed();
-    if (fresh || initial) {
-        if (initial) g_initial_at = OSGetTime();
-        g_setup_inst = g_es_instance;
-        g_scanning = true;
-        diag_reset();
-        diag("eShop opened (The Wii U Eshop v1.0.0) via %s, instance %u", fresh ? "cached original URL" : "initial.oma",
-             (unsigned) g_es_instance);
-        diag("config read in menu: %s | server=%s | bgm=%s | SD music=%s | applet stream=%s",
-             g_ini_inproc == 1 ? "yes" : "no", g_cfg.host, g_cfg.bgm, g_bgm_sdrel[0] ? g_bgm_sdrel : "-",
-             g_bgm_applet[0] ? g_bgm_applet : "-");
-        // NIM's eShop client (in IOSU) takes the shop hosts when the eShop starts: put Nintendo's
-        // icon and shop hosts back (Inkay points them at dead Pretendo hosts), then repeat what
-        // the Menu-start and first-socket calls found (the diag text was just reset).
-        if (g_cfg.enabled) nus_system_early_host_fix("eShop open");
-        nus_system_early_report();
-        if (g_ready && g_cfg.enabled) {
-            g_hit_url_p    = 0;
-            g_hit_url_n    = 0;
-            g_hit_allow_p  = 0;
-            g_hit_allow_n  = 0;
-            g_write_fail   = 0;
-            g_bgm_seen     = 0;
-            g_bgm_redirect = 0;
-            int px = local_server_open_proxy(g_cfg.proxy);
-            if (px == 80) set_target("127.0.0.1");
-            else if (px > 0) {
-                char hp[24];
-                snprintf(hp, sizeof(hp), "127.0.0.1:%d", px);
-                set_target(hp);
-            }
-            diag("page: %s", g_url_new);
-            uint32_t quick = g_spots > 0 ? quick_rewrite() : 0;
-            if (g_spots > 0) diag("fast rewrite: %u of %d (file: %s)", quick, g_spots, path);
-            OSTime t0 = OSGetTime();
-            if (g_cfg.logging) OSReport("[The Wii U Eshop] initial.oma opened, rewriting eShop URL -> %s\n", g_url_new);
-            if (!quick) rewrite_eshop_memory();
-            memcpy(g_url_written, g_url_new, URL_SIZE);
-            memcpy(&g_allow_written, &g_allow_new, sizeof(g_allow_written));
-            g_scan_ms = (uint32_t) OSTicksToMilliseconds(OSGetTime() - t0);
-            if (g_cfg.logging)
-                OSReport("[The Wii U Eshop] url(pretendo)=%u url(nintendo)=%u allow(pretendo)=%u allow(nintendo)=%u fail=%u (%u ms)\n",
-                         g_hit_url_p, g_hit_url_n, g_hit_allow_p, g_hit_allow_n, g_write_fail, g_scan_ms);
-            local_server_start();
-        }
-        g_runs     = g_runs + 1;
-        g_scanning = false;
+static void launch_setup(const char *trigger, const char *path, bool initial) {
+    // A setup cut off by the end of the previous eShop process must not block the next launch.
+    if (g_scanning && g_setup_inst != g_es_instance) g_scanning = false;
+    if (g_scanning || local_server_own_thread()) return;
+    if (initial) {
+        // The sync/async pair of one open counts once, but only within the same eShop instance:
+        // a relaunch started within three seconds after the previous setup must still run it.
+        if (g_setup_inst == g_es_instance && g_initial_at != 0 &&
+            OSTicksToMilliseconds(OSGetTime() - g_initial_at) < 3000) return;
+        // initial.oma means a new eShop process. If the Wii U Menu did not report a close since
+        // the last setup (its hook did not run), everything from before belongs to a dead
+        // process anyway.
+        if (g_setup_inst == g_es_instance) local_server_on_applet_closed();
+    } else {
+        // Early hook (socket/network/file open): only act once the eShop has loaded its URL
+        // string into the remembered spot again. This works even when the relaunch never opens
+        // initial.oma through one of the hooked file functions.
+        if (g_setup_inst == g_es_instance) return;
+        if (g_spots <= 0 || !original_url_back()) return;
     }
+    g_initial_at = OSGetTime();
+    g_setup_inst = g_es_instance;
+    g_scanning = true;
+    launch_marker_mark("setup: start (%s, initial=%d, instance=%u, path=%s)", trigger, initial ? 1 : 0,
+                       (unsigned) g_es_instance, path ? path : "-");
+    diag_reset();
+    diag("eShop opened (The Wii U eShop v1.0.0) via %s, instance %u", trigger, (unsigned) g_es_instance);
+    diag("config read in menu: %s | server=%s | bgm=%s | SD music=%s | applet stream=%s",
+         g_ini_inproc == 1 ? "yes" : "no", g_cfg.host, g_cfg.bgm, g_bgm_sdrel[0] ? g_bgm_sdrel : "-",
+         g_bgm_applet[0] ? g_bgm_applet : "-");
+    // NIM's eShop client (in IOSU) takes the shop hosts when the eShop starts: put Nintendo's
+    // icon and shop hosts back (Inkay points them at dead Pretendo hosts), then repeat what
+    // the Menu-start and first-socket calls found (the diag text was just reset).
+    if (g_cfg.enabled) nus_system_early_host_fix("eShop open");
+    nus_system_early_report();
+    launch_marker_mark("setup: hosts checked; ready=%d enabled=%d", g_ready ? 1 : 0, g_cfg.enabled ? 1 : 0);
+    if (g_ready && g_cfg.enabled) {
+        g_hit_url_p    = 0;
+        g_hit_url_n    = 0;
+        g_hit_allow_p  = 0;
+        g_hit_allow_n  = 0;
+        g_write_fail   = 0;
+        g_bgm_seen     = 0;
+        g_bgm_redirect = 0;
+        launch_marker_mark("setup: open proxy");
+        int px = local_server_open_proxy(g_cfg.proxy);
+        launch_marker_mark("setup: open proxy -> %d", px);
+        if (px == 80) set_target("127.0.0.1");
+        else if (px > 0) {
+            char hp[24];
+            snprintf(hp, sizeof(hp), "127.0.0.1:%d", px);
+            set_target(hp);
+        }
+        diag("page: %s", g_url_new);
+        g_quickUrls = 0;
+        uint32_t quick = g_spots > 0 ? quick_rewrite() : 0;
+        if (g_spots > 0) diag("fast rewrite: %u of %d (file: %s)", quick, g_spots, path ? path : trigger);
+        launch_marker_mark("setup: rewrite quick=%u spots=%d", (unsigned) quick, g_spots);
+        OSTime t0 = OSGetTime();
+        if (g_cfg.logging) OSReport("[The Wii U eShop] %s, rewriting eShop URL -> %s\n", trigger, g_url_new);
+        if (!quick) {
+            launch_marker_mark("setup: full memory scan");
+            rewrite_eshop_memory();
+        }
+        launch_marker_mark("setup: memory done hits=%u/%u allow=%u/%u fail=%u ms=%u", g_hit_url_p, g_hit_url_n,
+                           g_hit_allow_p, g_hit_allow_n, g_write_fail, (unsigned) (OSTicksToMilliseconds(OSGetTime() - t0)));
+        memcpy(g_url_written, g_url_new, URL_SIZE);
+        memcpy(&g_allow_written, &g_allow_new, sizeof(g_allow_written));
+        g_scan_ms = (uint32_t) OSTicksToMilliseconds(OSGetTime() - t0);
+        if (g_cfg.logging)
+            OSReport("[The Wii U eShop] url(pretendo)=%u url(nintendo)=%u allow(pretendo)=%u allow(nintendo)=%u fail=%u (%u ms)\n",
+                     g_hit_url_p, g_hit_url_n, g_hit_allow_p, g_hit_allow_n, g_write_fail, g_scan_ms);
+        launch_marker_mark("setup: local_server_start");
+        local_server_start();
+        launch_marker_mark("setup: local_server_start returned, server=%d", g_srv_state);
+        if (g_hit_url_p + g_hit_url_n == 0 && g_quickUrls == 0) {
+            diag("no eShop URL found yet; a later hook will try again");
+            launch_marker_mark("setup: no eShop URL found yet; next hook will retry");
+            g_setup_inst = 0; // the URL was not in memory yet: allow the next hook to retry
+        }
+    }
+    g_runs     = g_runs + 1;
+    launch_marker_mark("setup: done (runs=%u, server=%d)", g_runs, g_srv_state);
+    g_scanning = false;
+}
+
+// Public to the account-compat eShop hook: gives the launch setup an early trigger in normal
+// eShop startup (network time is read before the browser opens the page).
+void eshop_launch_probe(const char *trigger) {
+    launch_marker_mark("probe: %s", trigger ? trigger : "-");
+    launch_setup(trigger, nullptr, false);
+}
+
+static void after_open(const char *path) {
+    if (!path || local_server_own_thread()) return;
+    if (strstr(path, "content/initial.oma")) launch_setup("initial.oma", path, true);
+    else launch_setup("file open", path, false);
 }
 
 DECL_FUNCTION(FSStatus, FSOpenFile_eShop, FSClient *client, FSCmdBlock *block, const char *path, const char *mode,
               FSFileHandle *handle, FSErrorFlag errorMask) {
+    if (launch_marker_own_thread()) return real_FSOpenFile_eShop(client, block, path, mode, handle, errorMask);
     char buf[256];
+    launch_marker_open('S', path);
     trace_open(path, 'S');
     const char *p = bgm_redirect(client, path, buf, sizeof(buf));
     // Call through first: if Inkay is hooked "inside" us, its rewrite happens here.
@@ -879,35 +936,74 @@ DECL_FUNCTION(FSStatus, FSOpenFile_eShop, FSClient *client, FSCmdBlock *block, c
 
 DECL_FUNCTION(FSStatus, FSOpenFileAsync_eShop, FSClient *client, FSCmdBlock *block, const char *path, const char *mode,
               FSFileHandle *handle, FSErrorFlag errorMask, FSAsyncData *asyncData) {
+    if (launch_marker_own_thread())
+        return real_FSOpenFileAsync_eShop(client, block, path, mode, handle, errorMask, asyncData);
     // The path is copied into the command block before this returns, so a stack buffer is fine.
     char buf[256];
+    launch_marker_open('A', path);
     trace_open(path, 'A');
-    return real_FSOpenFileAsync_eShop(client, block, bgm_redirect(client, path, buf, sizeof(buf)), mode, handle, errorMask, asyncData);
+    FSStatus res = real_FSOpenFileAsync_eShop(client, block, bgm_redirect(client, path, buf, sizeof(buf)), mode, handle, errorMask, asyncData);
+    // A relaunch can open its start files asynchronously; run the same launch setup as the
+    // synchronous open, otherwise a second eShop start never rewrites the URL or starts the server.
+    after_open(path);
+    return res;
 }
 
 DECL_FUNCTION(FSStatus, FSOpenFileEx_eShop, FSClient *client, FSCmdBlock *block, const char *path, const char *mode,
               FSMode createMode, FSOpenFileFlags openFlag, uint32_t preallocSize, FSFileHandle *handle, FSErrorFlag errorMask) {
+    if (launch_marker_own_thread())
+        return real_FSOpenFileEx_eShop(client, block, path, mode, createMode, openFlag, preallocSize, handle, errorMask);
     char buf[256];
+    launch_marker_open('X', path);
     trace_open(path, 'X');
-    return real_FSOpenFileEx_eShop(client, block, bgm_redirect(client, path, buf, sizeof(buf)), mode, createMode, openFlag,
-                                   preallocSize, handle, errorMask);
+    FSStatus res = real_FSOpenFileEx_eShop(client, block, bgm_redirect(client, path, buf, sizeof(buf)), mode, createMode, openFlag,
+                                           preallocSize, handle, errorMask);
+    after_open(path);
+    return res;
+}
+
+DECL_FUNCTION(FSStatus, FSOpenFileExAsync_eShop, FSClient *client, FSCmdBlock *block, const char *path, const char *mode,
+              FSMode createMode, FSOpenFileFlags openFlag, uint32_t preallocSize, FSFileHandle *handle, FSErrorFlag errorMask,
+              FSAsyncData *asyncData) {
+    if (launch_marker_own_thread())
+        return real_FSOpenFileExAsync_eShop(client, block, path, mode, createMode, openFlag, preallocSize, handle, errorMask,
+                                           asyncData);
+    char buf[256];
+    launch_marker_open('Y', path);
+    trace_open(path, 'X');
+    FSStatus res = real_FSOpenFileExAsync_eShop(client, block, bgm_redirect(client, path, buf, sizeof(buf)), mode, createMode,
+                                                openFlag, preallocSize, handle, errorMask, asyncData);
+    after_open(path);
+    return res;
 }
 
 WUPS_MUST_REPLACE_FOR_PROCESS(FSOpenFile_eShop, WUPS_LOADER_LIBRARY_COREINIT, FSOpenFile, WUPS_FP_TARGET_PROCESS_ESHOP);
 WUPS_MUST_REPLACE_FOR_PROCESS(FSOpenFileAsync_eShop, WUPS_LOADER_LIBRARY_COREINIT, FSOpenFileAsync, WUPS_FP_TARGET_PROCESS_ESHOP);
 WUPS_MUST_REPLACE_FOR_PROCESS(FSOpenFileEx_eShop, WUPS_LOADER_LIBRARY_COREINIT, FSOpenFileEx, WUPS_FP_TARGET_PROCESS_ESHOP);
+WUPS_MUST_REPLACE_FOR_PROCESS(FSOpenFileExAsync_eShop, WUPS_LOADER_LIBRARY_COREINIT, FSOpenFileExAsync, WUPS_FP_TARGET_PROCESS_ESHOP);
 
 // Self-healing: when the eShop's browser connects to our local address and no server of this
 // eShop instance is running (a start that was not detected, or a server that died), the server
 // is started right there, before the connection goes through. The page URL always points at
 // 127.0.0.1:<port>, so with this the page can never wait for a server that does not exist.
 DECL_FUNCTION(int, connect_eShop, int s, const struct sockaddr *addr, socklen_t len) {
-    if (addr && len >= (socklen_t) sizeof(struct sockaddr_in) && strncmp(g_url_written, "http://127.0.0.1", 16) == 0 &&
-        !g_scanning && !local_server_own_thread()) {
+    if (addr && len >= (socklen_t) sizeof(struct sockaddr_in) &&
+        !local_server_own_thread()) {
         const struct sockaddr_in *a = (const struct sockaddr_in *) addr;
-        if (a->sin_family == AF_INET && a->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && ntohs(a->sin_port) == local_server_port() &&
-            !local_server_alive()) {
-            local_server_heal(ntohs(a->sin_port));
+        int port = ntohs(a->sin_port);
+        if (a->sin_family == AF_INET && a->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) launch_marker_connect(port);
+        if (!g_scanning) launch_setup("connect", nullptr, false);
+        if (a->sin_family == AF_INET && a->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && local_server_port_known(port)) {
+            // A relaunch can restore the saved local page URL before initial.oma is opened
+            // (or open it asynchronously). Start the local server for any local store port,
+            // even when this process has not run after_open() yet.
+            if (g_scanning) {
+                for (int i = 0; i < 80 && g_scanning; i++) OSSleepTicks(OSMillisecondsToTicks(25));
+            }
+            if (__atomic_fetch_add(&g_connLog, 1u, __ATOMIC_RELAXED) < 4u)
+                diag("connect: 127.0.0.1:%d setup=%u instance=%u scanning=%d server=%d", port, (unsigned) g_setup_inst,
+                     (unsigned) g_es_instance, g_scanning ? 1 : 0, local_server_alive() ? 1 : 0);
+            if (!g_scanning && !local_server_alive()) local_server_heal(port);
         }
     }
     return real_connect_eShop(s, addr, len);
@@ -916,13 +1012,18 @@ DECL_FUNCTION(int, connect_eShop, int s, const struct sockaddr *addr, socklen_t 
 // The eShop shuts its sockets down when it closes: stop our server first, so no worker is left
 // using a library that is going away.
 DECL_FUNCTION(void, socket_lib_finish_eShop) {
+    if (!local_server_own_thread()) launch_marker_mark("hook socket_lib_finish entered (eShop closing sockets)");
     local_server_closing();
     real_socket_lib_finish_eShop();
+    if (!local_server_own_thread()) launch_marker_mark("hook socket_lib_finish returned");
 }
 
 DECL_FUNCTION(void, socket_lib_init_eShop) {
+    if (!local_server_own_thread()) launch_marker_mark("hook socket_lib_init entered");
     real_socket_lib_init_eShop();
+    if (!local_server_own_thread()) launch_marker_mark("hook socket_lib_init returned");
     if (!local_server_own_thread() && !g_scanning) {
+        launch_setup("socket_lib_init", nullptr, false);
         local_server_reopened();
         // Once per eShop instance: the eShop process is the first place in which the plugin can
         // reach IOSU memory after the eShop start; repair the hosts before NIM uses them.
@@ -1049,9 +1150,9 @@ static void cfg_close() {
 
 INITIALIZE_PLUGIN() {
     load_config();
-    log_line("==== The Wii U Eshop v1.0.0 (NUSspli backend, built-in store) loaded ====");
+    log_line("==== The Wii U eShop v1.0.0 (NUSspli backend, built-in store) loaded ====");
     NotificationModule_InitLibrary();
-    WUPSConfigAPIOptionsV1 opts = {.name = "The Wii U Eshop"};
+    WUPSConfigAPIOptionsV1 opts = {.name = "The Wii U eShop"};
     if (WUPSConfigAPI_Init(opts, cfg_open, cfg_close) != WUPSCONFIG_API_RESULT_SUCCESS) log_line("Config menu unavailable");
 }
 
@@ -1147,8 +1248,10 @@ ON_APPLICATION_START() {
 // screen back.
 ON_RELEASE_FOREGROUND() {
     if (!is_wii_u_menu()) return;
+    launch_marker_release(g_es_instance);
     int n = local_server_cache_mii();
-    log_line("Foreground released: account slot %d, Mii %d bytes", local_server_account_slot(), n);
+    log_line("Foreground released: account slot %d, Mii %d bytes (instance %u)", local_server_account_slot(), n,
+             (unsigned) g_es_instance);
     news_watch_pause(true);
     assets_pause(true);
     store_pack_pause(true);
@@ -1159,7 +1262,9 @@ ON_RELEASE_FOREGROUND() {
 ON_ACQUIRED_FOREGROUND() {
     if (!is_wii_u_menu()) return;
     uint32_t before = g_es_instance;
+    g_scanning = false; // no eShop process exists now; clear any setup flag it left behind
     local_server_on_applet_closed();
+    launch_marker_menu_closed(before);
     flush_eshop_results();
     save_eshop_files();
     account_compat_flush_home_trace(); // HOME Menu events when returning from an applet
@@ -1188,5 +1293,5 @@ ON_APPLICATION_ENDS() {
 DEINITIALIZE_PLUGIN() {
     flush_eshop_results();
     NotificationModule_DeInitLibrary();
-    log_line("The Wii U Eshop unloaded");
+    log_line("The Wii U eShop unloaded");
 }

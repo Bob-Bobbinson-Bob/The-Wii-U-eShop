@@ -1,7 +1,7 @@
 /*
  * Derived from NUSspli (https://github.com/V10lator/NUSspli), GPLv3.
  * Copyright (c) 2019-2020 Pokes303, 2020-2024 V10lator.
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3.
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3.
  */
 #include "nus_api.h"
 
@@ -457,6 +457,8 @@ void nus_api_closing() {
 void nus_api_forget() {
     // The applet that may have been inside a remove is gone (console run 17: the remove of the
     // registered task blocked in nn::nim, and the flag stayed set for the next eShop session).
+    // The same can happen to a /nus/info request cut off while its TMD was downloading.
+    s_infoBusy      = 0;
     s_sysRemoveBusy = 0;
     s_sysTaskBusy   = 0;
     nus_job_forget();

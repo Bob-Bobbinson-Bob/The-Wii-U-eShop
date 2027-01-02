@@ -1,4 +1,4 @@
-"""Generate The Wii U Eshop UI icons (SVG with gradient, outline and drop shadow, Wii U style).
+"""Generate The Wii U eShop UI icons (SVG with gradient, outline and drop shadow, Wii U style).
 Usage: python tools/make_icons.py   (writes to shop/ninja/img/)"""
 import os
 

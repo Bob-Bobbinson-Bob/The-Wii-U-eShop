@@ -436,6 +436,103 @@ int main() {
             CHECK(rr == -1, "%s oversized partial must return -1", p.name);
             if (tf) fclose(tf);
         }
+        // Partial pack prefix (header + index + hash + 4 payload chunks): the index/hash are
+        // before the data, so a running artwork download can already be validated and its
+        // downloaded chunks served. Chunks past the prefix and a corrupted data byte fail.
+        {
+            uint32_t prefixSize = hdr.indexOffset + 4u * STORE_PACK_CHUNK_SIZE;
+            CHECK(prefixSize < p.size, "%s too small for prefix test", p.name);
+            CHECK(write_copy_prefix(p.path, tmp, prefixSize), "cannot write %s prefix", p.name);
+            FILE *tf = fopen(tmp, "rb");
+            FileCtx fc{tf};
+            std::vector<uint8_t> hash(hdr.hashBuckets * 2u);
+            bool indexOk = tf && store_pack_validate(file_read, &fc, &hdr, hash.data(), (uint32_t) hash.size());
+            CHECK(indexOk, "%s partial prefix index validation failed", p.name);
+            if (indexOk) {
+                uint8_t rec[STORE_PACK_RECORD_SIZE];
+                bool gotRec = file_read(&fc, hdr.indexOffset, rec, sizeof(rec));
+                char firstRel[STORE_PACK_PATH_MAX];
+                size_t plen = 0;
+                while (gotRec && plen < STORE_PACK_PATH_MAX - 1u && rec[plen] != 0) { firstRel[plen] = (char) rec[plen]; plen++; }
+                firstRel[plen] = '\0';
+                uint32_t off = 0, size = 0;
+                bool found = gotRec && plen > 0 &&
+                             store_pack_lookup(file_read, &fc, &hdr, hash.data(), firstRel, &off, &size) == 1 &&
+                             size > 0 && off >= hdr.dataOffset && (uint64_t) off + size <= prefixSize;
+                CHECK(found, "%s first asset not available in partial prefix", p.name);
+                CHECK(tf && store_pack_check_chunk(file_read, &fc, &hdr, 0), "%s prefix chunk 0 failed", p.name);
+                CHECK(tf && store_pack_check_chunk(file_read, &fc, &hdr, 3), "%s prefix chunk 3 failed", p.name);
+                CHECK(!(tf && store_pack_check_chunk(file_read, &fc, &hdr, 4)), "%s chunk past prefix accepted", p.name);
+                // Last index record is beyond the downloaded prefix.
+                bool gotLast = file_read(&fc, hdr.indexOffset + (hdr.fileCount - 1u) * hdr.recordSize, rec, sizeof(rec));
+                uint32_t lastOff = gotLast ? ((uint32_t) rec[STORE_PACK_PATH_MAX] | ((uint32_t) rec[STORE_PACK_PATH_MAX + 1] << 8) |
+                                               ((uint32_t) rec[STORE_PACK_PATH_MAX + 2] << 16) | ((uint32_t) rec[STORE_PACK_PATH_MAX + 3] << 24)) : 0;
+                CHECK(gotLast && lastOff > prefixSize, "%s last asset unexpectedly inside prefix", p.name);
+            }
+            if (tf) fclose(tf);
+            if (indexOk) {
+                CHECK(flip_byte(tmp, hdr.indexOffset + 2u * STORE_PACK_CHUNK_SIZE + 100u), "cannot corrupt %s prefix chunk", p.name);
+                tf = fopen(tmp, "rb");
+                FileCtx cfc{tf};
+                CHECK(!(tf && store_pack_check_chunk(file_read, &cfc, &hdr, 2)), "%s corrupt prefix chunk accepted", p.name);
+                CHECK(tf && store_pack_check_chunk(file_read, &cfc, &hdr, 3), "%s good prefix chunk 3 failed", p.name);
+                if (tf) fclose(tf);
+            }
+            // Artwork pack: both artwork classes must be servable from a prefix, not only the
+            // first file. The archived cover lives in the early chunks; the catalogue icon is
+            // near the end of the same pack.
+            if (strcmp(p.name, "art") == 0) {
+                char coverRel[STORE_PACK_PATH_MAX];
+                coverRel[0] = '\0';
+                FILE *ff = fopen(p.path, "rb");
+                uint8_t rec[STORE_PACK_RECORD_SIZE];
+                bool got = ff && fseek(ff, (long) hdr.indexOffset, SEEK_SET) == 0 && fread(rec, 1, sizeof(rec), ff) == sizeof(rec);
+                if (ff) fclose(ff);
+                if (got) {
+                    size_t n = 0;
+                    while (n < STORE_PACK_PATH_MAX - 1u && rec[n] != 0) { coverRel[n] = (char) rec[n]; n++; }
+                    coverRel[n] = '\0';
+                }
+                CHECK(got && strncmp(coverRel, "archive-thumbs/", 15) == 0, "art pack first asset is not an archived cover");
+                const char *samples[2] = {coverRel, "art/000500001010e600.jpg"};
+                for (int si = 0; si < 2; si++) {
+                    const char *rel = samples[si];
+                    uint32_t so = 0, ss = 0;
+                    FILE *sf = fopen(p.path, "rb");
+                    FileCtx sfc{sf};
+                    std::vector<uint8_t> sh(hdr.hashBuckets * 2u);
+                    bool found = sf && store_pack_read_hash_table(file_read, &sfc, &hdr, sh.data(), (uint32_t) sh.size()) &&
+                                 store_pack_lookup(file_read, &sfc, &hdr, sh.data(), rel, &so, &ss) == 1 && ss > 0;
+                    if (sf) fclose(sf);
+                    CHECK(found, "art partial sample %s lookup failed", rel);
+                    if (!found) continue;
+                    uint32_t firstCh = (so - hdr.indexOffset) / hdr.chunkSize;
+                    uint32_t lastCh = (uint32_t) (((uint64_t) so + ss - 1u - hdr.indexOffset) / hdr.chunkSize);
+                    uint64_t end64 = (uint64_t) hdr.indexOffset + (uint64_t) (lastCh + 1u) * hdr.chunkSize;
+                    uint32_t end = end64 > p.size ? p.size : (uint32_t) end64;
+                    CHECK(write_copy_prefix(p.path, tmp, end), "cannot write art partial prefix for %s", rel);
+                    sf = fopen(tmp, "rb");
+                    FileCtx pfc{sf};
+                    std::vector<uint8_t> ph(hdr.hashBuckets * 2u);
+                    bool pidx = sf && store_pack_validate(file_read, &pfc, &hdr, ph.data(), (uint32_t) ph.size());
+                    CHECK(pidx, "art partial prefix index invalid for %s", rel);
+                    if (pidx) {
+                        uint32_t po = 0, ps = 0;
+                        bool ok = store_pack_lookup(file_read, &pfc, &hdr, ph.data(), rel, &po, &ps) == 1 &&
+                                  po == so && ps == ss && (uint64_t) po + ps <= (uint64_t) end;
+                        CHECK(ok, "art partial prefix cannot serve %s", rel);
+                        CHECK(sf && store_pack_check_chunk(file_read, &pfc, &hdr, lastCh),
+                              "art partial chunk %u for %s failed", lastCh, rel);
+                        if (lastCh + 1u < hdr.chunkCount)
+                            CHECK(!(sf && store_pack_check_chunk(file_read, &pfc, &hdr, lastCh + 1u)),
+                                  "art chunk past prefix accepted for %s", rel);
+                    }
+                    if (sf) fclose(sf);
+                    printf("art partial asset OK: %s (chunks %u..%u, prefix %u bytes)\n", rel, firstCh, lastCh, end);
+                }
+            }
+            printf("%s partial-prefix checks OK (index valid before data is complete)\n", p.name);
+        }
         remove(tmp);
         printf("%s corrupt/incomplete/resume checks OK\n", p.name);
     }

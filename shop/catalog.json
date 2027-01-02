@@ -1,5 +1,5 @@
 {
-  "title": "The Wii U Eshop",
+  "title": "The Wii U eShop",
   "balance": "$0.00",
   "featured": [],
   "sections": [],
@@ -7,35 +7,35 @@
   "news": [
     {
       "date": "01/12/2026",
-      "title": "¡Bienvenido a The Wii U Eshop!",
+      "title": "¡Bienvenido a The Wii U eShop!",
       "body": "La eShop de tu Wii U vuelve a abrir con tu propio contenido.",
       "i18n": {
         "en": {
-          "title": "Welcome to The Wii U Eshop!",
+          "title": "Welcome to The Wii U eShop!",
           "body": "Your Wii U's eShop is open again, with your own content."
         },
         "fr": {
-          "title": "Bienvenue sur The Wii U Eshop !",
+          "title": "Bienvenue sur The Wii U eShop !",
           "body": "L'eShop de votre Wii U rouvre avec votre propre contenu."
         },
         "de": {
-          "title": "Willkommen bei The Wii U Eshop!",
+          "title": "Willkommen bei The Wii U eShop!",
           "body": "Der eShop deiner Wii U ist wieder geöffnet – mit deinen eigenen Inhalten."
         },
         "it": {
-          "title": "Benvenuto in The Wii U Eshop!",
+          "title": "Benvenuto in The Wii U eShop!",
           "body": "L'eShop della tua Wii U riapre con i tuoi contenuti."
         },
         "pt": {
-          "title": "Bem-vindo à The Wii U Eshop!",
+          "title": "Bem-vindo à The Wii U eShop!",
           "body": "A eShop do seu Wii U está aberta de novo, com o seu próprio conteúdo."
         },
         "nl": {
-          "title": "Welkom bij The Wii U Eshop!",
+          "title": "Welkom bij The Wii U eShop!",
           "body": "De eShop van je Wii U is weer open, met je eigen inhoud."
         },
         "ja": {
-          "title": "The Wii U Eshopへようこそ！",
+          "title": "The Wii U eShopへようこそ！",
           "body": "あなたのWii UのeShopが、自分だけのコンテンツで再びオープンしました。"
         }
       }

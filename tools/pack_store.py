@@ -216,7 +216,7 @@ def validate(core, art):
     all_rels = core_rels | art_rels
     if core_rels & art_rels:
         fail("asset in both packs: %s" % sorted(core_rels & art_rels)[0])
-    total_files = sum(1 for _ in STORE.rglob("*") if _.is_file())
+    total_files = sum(1 for _ in STORE.rglob("*") if _.is_file() and _.name != ".DS_Store" and not _.name.startswith("._"))
     if len(all_rels) + len(SAFE_FILES) != total_files:
         fail("store folder has %d files but the packs and embedded list hold %d" % (total_files, len(all_rels) + len(SAFE_FILES)))
 

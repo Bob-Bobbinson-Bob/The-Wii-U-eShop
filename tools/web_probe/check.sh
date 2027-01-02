@@ -73,6 +73,8 @@ def from_sd_store(full):
         return os.path.isfile(os.path.join("shop/ninja/store", full[len("/ninja/store/"):]))
     if full.startswith("/archive-thumbs/"):
         return os.path.isfile(os.path.join("shop/ninja/store", full.lstrip("/")))
+    if full.startswith("/ninja/art/"):
+        return os.path.isfile(os.path.join("shop/ninja/store/art", full[len("/ninja/art/"):]))
     return False
 
 def served(full):
@@ -142,4 +144,44 @@ for region in ("usa", "eur", "jpn"):
 
 sys.exit(1 if bad else 0)
 PY
+node - <<'JS'
+const fs = require('fs');
+const vm = require('vm');
+function FakeXHR() { this.readyState = 0; this.status = 0; this.responseText = ''; }
+FakeXHR.prototype.open = function (method, url) { this.url = url; };
+FakeXHR.prototype.abort = function () {};
+FakeXHR.prototype.send = function () {
+  const H = 'a'.repeat(64), P = 'B'.repeat(64);
+  this.status = 200;
+  this.readyState = 4;
+  this.responseText = JSON.stringify({ 'nus-1': {
+    banner: 'https://kanzashi-wup.cdn.nintendo.net/i/' + H + '.jpg',
+    top: 'https://kanzashi-wup.cdn.nintendo.net/i/' + H + '.jpg',
+    shots: ['https://kanzashi-wup.cdn.nintendo.net/i/' + P + '.PNG']
+  } });
+  if (this.onreadystatechange) this.onreadystatechange();
+};
+const ctx = { XMLHttpRequest: FakeXHR, setTimeout: setTimeout, clearTimeout: clearTimeout };
+ctx.window = ctx;
+vm.runInNewContext(fs.readFileSync('shop/ninja/store/store.js', 'utf8'), ctx);
+ctx.StoreMeta.setCatalog({ home: [
+  { t: 'p', text: 'Spotlight', img: '/ninja/store/banners/inthespotlightthisweek.png', w: 1056, h: 107 },
+  { t: 's', name: 'Mario Kart 8', img: '/ninja/store/banners/mariokart8.jpg', w: 488, h: 302, item: 'nus-1' }
+] });
+const html = ctx.StoreMeta.homeHtml();
+if (!/<img[^>]+src="/.test(html) || /data-src|lazy-img/.test(html)) {
+  console.error('FAIL home banners must use a direct src (no lazy data-src)');
+  process.exit(1);
+}
+const item = { id: 'nus-1' };
+const H = 'a'.repeat(64), P = 'B'.repeat(64).toLowerCase();
+ctx.StoreMeta.wantDetail(item, function () {});
+const detail = ctx.StoreMeta.detail('nus-1');
+if (!item.screens || item.screens.length !== 1 || item.screens[0] !== '/title-art/' + P + '.png' ||
+    !detail || detail.banner !== '/title-art/' + H + '.jpg' || detail.top !== '/title-art/' + H + '.jpg') {
+  console.error('FAIL title media URLs must use the local /title-art/ route');
+  process.exit(1);
+}
+JS
+node tools/art_probe/check.js
 echo "built-in store data OK"

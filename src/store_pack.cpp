@@ -661,7 +661,17 @@ static int store_pack_main(int, const char **) {
         }
         int r = setup_once();
         __atomic_store_n(&s_busy, false, __ATOMIC_SEQ_CST);
-        if (r == 1) break;
+        if (r == 1) {
+            // Stay alive after both packs are ready. If the eShop found a damaged core or
+            // artwork pack, its local server cleared the shared ready flag and removed the
+            // marker; the next menu-resume loop verifies and repairs the pack. This also
+            // covers an invalidation while an artwork download/setup was still running.
+            tries = 0;
+            while (s_run && !s_paused && __atomic_load_n(&s_ready, __ATOMIC_SEQ_CST) &&
+                   __atomic_load_n(&s_artReady, __ATOMIC_SEQ_CST))
+                OSSleepTicks(OSMillisecondsToTicks(200));
+            continue;
+        }
         if (r == 0) {
             wait_ms(1000);
             continue;
@@ -727,7 +737,7 @@ void store_pack_start() {
         s_run = false;
         return;
     }
-    OSSetThreadName(&s_thread, "The Wii U Eshop store pack");
+    OSSetThreadName(&s_thread, "The Wii U eShop store pack");
     s_started = true;
     OSResumeThread(&s_thread);
     note_update(true); // show the setup (or extra artwork) notice as soon as the Menu is ready
@@ -759,7 +769,9 @@ void store_pack_pause(bool paused) {
     } else if (was) {
         note_forget();
         // A damaged pack may have cleared its shared ready flag while the eShop was open
-        // (local_server pack_invalidate_locked): restart setup/repair when no thread is running.
+        // (local_server pack_invalidate_locked): restart setup/repair if no thread is running.
+        // A running thread checks the shared flags on its next loop (the idle loop wakes when
+        // a flag becomes false), so a core repair also happens while artwork work is active.
         if (!s_started && g_cfg.enabled && (!__atomic_load_n(&s_ready, __ATOMIC_SEQ_CST) ||
                                              !__atomic_load_n(&s_artReady, __ATOMIC_SEQ_CST)))
             store_pack_start();

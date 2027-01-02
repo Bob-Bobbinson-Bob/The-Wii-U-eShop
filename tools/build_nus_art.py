@@ -73,7 +73,7 @@ def tls_context():
 
 def fetch(url, timeout=40):
     req = urllib.request.Request(url, headers={
-        "User-Agent": "The Wii U Eshop catalogue artwork",
+        "User-Agent": "The Wii U eShop catalogue artwork",
         "Accept": "application/json,image/jpeg",
         "Accept-Encoding": "identity",
     })

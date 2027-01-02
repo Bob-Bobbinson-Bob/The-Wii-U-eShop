@@ -1,10 +1,10 @@
 /*
- * Store visual integration layer for The Wii U Eshop.
+ * Store visual integration layer for The Wii U eShop.
  *
  * LarpShop (github.com/Sudou64/LarpShop, by Sudou64) keeps the original Nintendo eShop web app:
  * its archived catalogue metadata, home layout, stylesheets and interface images.
- * This file adapts that data to the existing The Wii U Eshop frontend. It does NOT touch any
- * The Wii U Eshop backend: downloads, NUS, Download Management, queues and installation all
+ * This file adapts that data to the existing The Wii U eShop frontend. It does NOT touch any
+ * The Wii U eShop backend: downloads, NUS, Download Management, queues and installation all
  * stay in eshop.js and the plugin.
  *
  * Startup: this file does no network request when it is parsed. The page passes the
@@ -42,6 +42,31 @@
   function esc(s) {
     return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
       .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  // Cache-busting tag for home banners: an old cached error/placeholder image must not hide
+  // the real file in the core pack after a plugin update.
+  function bannerUrl(u) {
+    u = String(u == null ? "" : u);
+    if (!u) return "";
+    return u + (u.indexOf("?") >= 0 ? "&" : "?") + "v=202";
+  }
+  // Title-page media: Nintendo CDN URLs become the plugin's local /title-art/ route,
+  // which serves the cached copy and fetches it on demand when missing.
+  function artUrl(u) {
+    u = String(u == null ? "" : u);
+    var m = /^https?:\/\/kanzashi-wup\.cdn\.nintendo\.net\/i\/([0-9a-f]{64}\.(?:jpg|png))$/i.exec(u);
+    return m ? "/title-art/" + m[1].toLowerCase() : u;
+  }
+  function localizeShard(map) {
+    if (!map || typeof map !== "object") return {};
+    for (var id in map) if (map.hasOwnProperty(id)) {
+      var d = map[id];
+      if (!d || typeof d !== "object") continue;
+      if (d.banner) d.banner = artUrl(d.banner);
+      if (d.top) d.top = artUrl(d.top);
+      if (d.shots && d.shots.length) for (var i = 0; i < d.shots.length; i++) d.shots[i] = artUrl(d.shots[i]);
+    }
+    return map;
   }
   // Clean title for the search fallback: no trademark signs, no query separators.
   function cleanQuery(s) {
@@ -132,7 +157,7 @@
     INDEX_WAIT = [];
   }
 
-  // Add LarpShop's archived metadata and reliable price to The Wii U Eshop items.
+  // Add LarpShop's archived metadata and reliable price to The Wii U eShop items.
   function applyPrices(items) {
     if (!items) return;
     for (var i = 0; i < items.length; i++) {
@@ -189,15 +214,17 @@
     }
     if (SHARD_WAIT[sh]) { SHARD_WAIT[sh].push({ it: it, cb: cb }); return true; }
     SHARD_WAIT[sh] = [{ it: it, cb: cb }];
-    getJsonAsync(BASE + "meta/d/" + pad(sh) + ".json?v=1", function (j) {
-      SHARDS[sh] = j || {};
-      SHARD_TRIED[sh] = 1;
+    getJsonAsync(BASE + "meta/d/" + pad(sh) + ".json?v=2", function (j) {
+      SHARDS[sh] = j ? localizeShard(j) : {};
+      // A timeout or HTTP error must not hide this shard's titles for the whole session: only a
+      // real answer is final, so the next view can retry a failed request.
+      if (j) SHARD_TRIED[sh] = 1;
       var wait = SHARD_WAIT[sh] || [];
       delete SHARD_WAIT[sh];
       for (var i = 0; i < wait.length; i++) {
-        var w = wait[i], d = SHARDS[sh][w.it.id] || null;
+        var w = wait[i], d = j ? (SHARDS[sh][w.it.id] || null) : null;
         if (d) { DETAIL[w.it.id] = d; applyDetailFields(w.it, d); }
-        else TRIED[w.it.id] = 1;
+        else if (j) TRIED[w.it.id] = 1;
         if (w.cb) { try { w.cb(d); } catch (e) {} }
       }
     });
@@ -234,12 +261,13 @@
   }
 
   // Original eShop home tile grid (top01_01 / .top-main) built from LarpShop's
-  // archived front page, with each tile linked to the matching The Wii U Eshop title or list.
+  // archived front page, with each tile linked to the matching The Wii U eShop title or list.
   // `resolve(e)` is provided by the page: it returns the item id of the running region's
   // catalogue (by item id, nsuid or title name), so a tile never opens an item that is not
   // in this store's own catalogue. Without it, the tile's nsuid is mapped from LarpShop meta.
-  // Images carry data-src and are filled in by the page's lazy loader (see lazyScan()
-  // in eshop.js), so the home page does not fetch every banner at once.
+  // Home banners use a normal src: the original page loads them directly, and an <img>
+  // without src shows the browser's broken-image mark on the Wii U (lazy loading is kept
+  // for title screenshots only).
   function homeHtml(resolve) {
     var h = HOME;
     if (!h.length) return "";
@@ -248,7 +276,7 @@
     for (var i = 0; i < h.length; i++) {
       var e = h[i], w = e.w || 488, hh = e.h || 302;
       if (e.t === "p") {
-        if (e.img) out += '<li class="top-subhead"><img class="lazy-img" data-src="' + esc(e.img) + '" width="' + w +
+        if (e.img) out += '<li class="top-subhead"><img src="' + esc(bannerUrl(e.img)) + '" width="' + w +
           '" height="' + hh + '" alt="' + esc(e.text || "") + '"></li>';
         else out += '<li class="top-subhead store-subhead" style="width:' + w + "px;height:" + hh +
           "px;background:" + esc(e.c || "#6d6d6d") + '">' + esc(e.text || "") + "</li>";
@@ -271,9 +299,9 @@
           else { act = "list"; arg = "q:" + cleanQuery(e.name) + "|dl|1"; }
         }
       }
-      img = e.img || e.art || "";
+      img = bannerUrl(e.img || e.art || "");
       out += '<li class="top-content"><a href="#" class="se f" data-act="' + act + '" data-arg="' + esc(arg) + '">';
-      if (img) out += '<img class="top-content-img lazy-img" data-src="' + esc(img) + '" width="' + w + '" height="' + hh + '" alt="">';
+      if (img) out += '<img class="top-content-img" src="' + esc(img) + '" width="' + w + '" height="' + hh + '" alt="">';
       else out += '<span class="store-tile-gen" style="width:' + w + "px;height:" + hh + "px;background:" +
         esc(e.c || "#0096c8") + '">' + esc(e.name || "") + "</span>";
       out += '</a><span class="top-content-caption" style="width:' + w + 'px;">' + esc(e.name || "") + "</span></li>";

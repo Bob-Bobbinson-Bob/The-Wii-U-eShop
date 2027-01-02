@@ -1,7 +1,7 @@
 /*
  * Derived from NUSspli's downloader (https://github.com/V10lator/NUSspli), GPLv3.
  * Copyright (c) 2019-2020 Pokes303, 2020-2024 V10lator.
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3.
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3.
  */
 #include "nus_net.h"
 
@@ -242,12 +242,12 @@ int nus_net_get(const char *host, int port, const char *path, uint64_t resume, N
         if (resume > 0) {
             // Same as curl's CURLOPT_RESUME_FROM_LARGE: the server answers 206 with the rest.
             n = snprintf(req, sizeof(req),
-                         "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U Eshop NUSspli backend (Wii U)\r\n"
+                         "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U eShop NUSspli backend (Wii U)\r\n"
                          "Range: bytes=%llu-\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
                          cur_path, hosthdr, (unsigned long long) resume);
         } else {
             n = snprintf(req, sizeof(req),
-                         "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U Eshop NUSspli backend (Wii U)\r\n"
+                         "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U eShop NUSspli backend (Wii U)\r\n"
                          "Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
                          cur_path, hosthdr);
         }
@@ -314,11 +314,30 @@ int nus_net_get(const char *host, int port, const char *path, uint64_t resume, N
         }
         if (total) *total = code == 206 ? clen : (clen ? clen : 0);
 
+        // A 206 must resume at exactly the requested offset; otherwise the body would be
+        // appended at the wrong place and silently corrupt the file.
+        if (code == 206 && resume > 0) {
+            const char *cr = header_value((char *) buf, "content-range");
+            unsigned long long lo = 0;
+            bool rangeOk = false;
+            if (cr && strncmp(cr, "bytes ", 6) == 0) {
+                const char *p = cr + 6;
+                while (*p == ' ') p++;
+                char *end = nullptr;
+                lo = strtoull(p, &end, 10);
+                rangeOk = end != p && *end == '-' && lo == resume;
+            }
+            if (!rangeOk) {
+                close_socket(s, slot);
+                return NUS_NET_PROTOCOL;
+            }
+        }
+
         // Body: whatever the header read already pulled in, then the rest in chunks.
         int fill = have - body;
         memmove(buf, buf + body, fill);
         uint64_t sum = 0;
-        bool sink_ok = true;
+        bool sink_ok = true, read_err = false;
         for (;;) {
             if (keep && !keep(ctx)) {
                 close_socket(s, slot);
@@ -339,13 +358,17 @@ int nus_net_get(const char *host, int port, const char *path, uint64_t resume, N
                 return keep && !keep(ctx) ? NUS_NET_CANCELLED : NUS_NET_TIMEOUT;
             }
             int r = recv(s, buf, NUS_NET_CHUNK, 0);
-            if (r < 0) break;
+            if (r < 0) {
+                read_err = true; // socket error: the body may be incomplete even without Content-Length
+                break;
+            }
             if (r == 0) break; // server closed: done
             fill = r;
         }
         close_socket(s, slot);
         if (got) *got = sum;
         if (!sink_ok) return NUS_NET_WRITE;
+        if (read_err) return NUS_NET_TIMEOUT;
         // A short read is a failed transfer (NUSspli: CURLE_PARTIAL_FILE).
         if (clen != 0 && sum != clen) return NUS_NET_TIMEOUT;
         return NUS_NET_OK;

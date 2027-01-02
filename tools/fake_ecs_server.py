@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fake EC/NUS server for The Wii U Eshop Download Management runs (24 -> 27).
+"""Fake EC/NUS server for The Wii U eShop Download Management runs (24 -> 27).
 
 Not used by the plugin since run 28: the EC URL fields hold Nintendo's real service URLs
 and the Download Management fetches the TMD and the contents from Nintendo NUS directly.

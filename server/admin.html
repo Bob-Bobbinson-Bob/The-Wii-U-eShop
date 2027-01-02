@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Wii U Eshop · Admin</title>
+<title>The Wii U eShop · Admin</title>
 <style>
   :root { --bg:#f4f5f7; --card:#fff; --ink:#1d2330; --muted:#677084; --line:#e1e4ea; --accent:#f7891e; --accent2:#d96f08; --bad:#c9342f; --ok:#2e8b57; }
   * { box-sizing: border-box; }
@@ -82,10 +82,10 @@ async function act(fn, ok) { try { await fn(); if (ok) toast(ok); } catch (e) { 
 async function start() {
   const s = await (await fetch("/admin/api/state", { headers: { "X-Admin": TOKEN } })).json();
   MODE = s.mode || "server"; SITE = s.site || "";
-  if (MODE === "global") document.title = "The Wii U Eshop · Global Admin";
+  if (MODE === "global") document.title = "The Wii U eShop · Global Admin";
   if (s.logged) return shell();
   const setup = s.setup;
-  $("#app").innerHTML = `<div class="card login"><h2>The Wii U Eshop · Admin</h2>
+  $("#app").innerHTML = `<div class="card login"><h2>The Wii U eShop · Admin</h2>
     ${setup && !s.local ? `<p>Create the password by opening <b>http://localhost/admin</b> on the server PC.</p>` : `
     <p class="muted">${setup ? "First time: create the admin password (at least 8 characters)." : "Enter the admin password."}</p>
     <form id="f"><label>Password</label><input type="password" id="pw" autocomplete="${setup ? "new-password" : "current-password"}" autofocus>
@@ -138,7 +138,7 @@ const VIEWS = {
     const tile = (n, l) => `<div class="tile"><div class="n">${n}</div><div class="l">${l}</div></div>`;
     if (MODE === "global") {
       $("#main").innerHTML = `<div class="card"><h2>${esc(j.title)} <span class="pill">global</span></h2>
-        <p class="muted">Content published here is visible to <b>all</b> The Wii U Eshop users: this is the plugin's default store
+        <p class="muted">Content published here is visible to <b>all</b> The Wii U eShop users: this is the plugin's default store
         (<b>http://${esc(SITE)}</b>), and its apps, news, and notice are also added to every other store.
         Each server owner manages their own store at its /admin page.</p>
         ${j.notice ? `<p><span class="pill">Global notice active</span> ${esc(j.notice)}</p>` : ""}
@@ -251,7 +251,7 @@ const VIEWS = {
       <p class="muted">The page converts this time to each visitor’s local time. Leave it blank to omit the estimate.</p></div>
       <div class="card"><h2>Global notice appearance</h2><div class="row">
       <div><label>Notice text color</label><input id="nc" type="color" value="${esc(j.notice_color || "#e05a00")}"></div>
-      <label class="flex" style="align-self:end"><input id="nl" type="checkbox" style="width:auto" ${j.notice_logo_scroll ? "checked" : ""}> Move The Wii U Eshop logos with the notice at both ends</label></div></div>` : "";
+      <label class="flex" style="align-self:end"><input id="nl" type="checkbox" style="width:auto" ${j.notice_logo_scroll ? "checked" : ""}> Move The Wii U eShop logos with the notice at both ends</label></div></div>` : "";
     $("#main").innerHTML = `<div class="card"><h2>Store</h2><form id="sf">
       <label>Store name</label><input id="st" maxlength="40" value="${esc(j.title)}">
       <label>Notice shown when the store opens (blank = none), such as maintenance or an announcement.</label>

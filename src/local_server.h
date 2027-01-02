@@ -30,6 +30,7 @@ void local_server_start();
 bool local_server_alive();
 // Port of the last server (80 if none yet).
 int local_server_port();
+bool local_server_port_known(int port);
 // The browser connects to our port and no server runs: start one now (eShop process).
 void local_server_heal(int port);
 // The eShop shuts its sockets down (socket_lib_finish) / initialises them again.

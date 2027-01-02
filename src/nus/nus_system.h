@@ -23,7 +23,7 @@
  * tmd.<version>, the contents and the .h3 files from Nintendo NUS for any title, and the task
  * installs from the Download Management.
  *
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3.
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3.
  */
 #include "nus_types.h"
 

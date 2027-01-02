@@ -1,7 +1,7 @@
 /*
  * Derived from NUSspli (https://github.com/V10lator/NUSspli), GPLv3.
  * Copyright (c) 2019-2020 Pokes303, 2020-2024 V10lator.
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3.
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3.
  */
 #include "nus_job.h"
 
@@ -358,7 +358,14 @@ static int fetch_file(const char *dir_rel, const char *name, const char *url_pat
         }
         if (res == NUS_NET_OK) {
             uint32_t now = 0;
-            if (expected && (!file_size(rel, &now) || now != expected)) return -23; // short write
+            if (expected && (!file_size(rel, &now) || now != expected)) {
+                // A complete HTTP answer with the wrong size cannot be resumed safely: drop the
+                // file so the next try starts clean instead of appending to corrupted data.
+                sd_remove(s_sd, rel);
+                diag("nus-job: %s size mismatch (%u of %llu bytes); partial file removed", name, (unsigned) now,
+                     (unsigned long long) expected);
+                return -23;
+            }
             return 0;
         }
         if (res == NUS_NET_CANCELLED) return net_to_job(res);
@@ -724,13 +731,13 @@ static int thread_main(int arg, const char **argv) {
         }
     }
     if (s_req.system) home_lock_set(0); // cancelled or early exit before set_err / NUS_DONE
-    s_running = 0;
+    __sync_lock_release(&s_running);
     return 0;
 }
 
 bool nus_job_start(const NusJobRequest &req) {
-    if (s_running) return false;
-    s_running = 1;
+    // Atomic claim: two server workers can receive /nus/download at the same time.
+    if (__sync_lock_test_and_set(&s_running, 1)) return false;
     s_cancel  = 0;
     s_closing = 0;
     s_req     = req;
@@ -749,10 +756,10 @@ bool nus_job_start(const NusJobRequest &req) {
     memset(&s_thread, 0, sizeof(s_thread));
     if (!OSCreateThread(&s_thread, (OSThreadEntryPointFn) thread_main, 0, nullptr, s_stack + sizeof(s_stack), sizeof(s_stack), 13,
                         (OSThreadAttributes) (OS_THREAD_ATTRIB_AFFINITY_ANY | OS_THREAD_ATTRIB_DETACHED))) {
-        s_running = 0;
+        __sync_lock_release(&s_running);
         return false;
     }
-    OSSetThreadName(&s_thread, "The Wii U Eshop NUS");
+    OSSetThreadName(&s_thread, "The Wii U eShop NUS");
     // /nus/system: the store enters "Adding to Download Management..." and HOME must not send
     // the applet to the background until the handoff is over (job thread / watchdog unlock).
     if (req.system) home_lock_set(1);
@@ -773,7 +780,7 @@ void nus_job_closing() { s_closing = 1; }
 
 void nus_job_forget() {
     home_lock_set(0);
-    s_running = 0;
+    __sync_lock_release(&s_running);
     s_cancel  = 0;
     s_closing = 0;
     s_sysAtMs = 0;

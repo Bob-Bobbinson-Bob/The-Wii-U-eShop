@@ -26,6 +26,8 @@ void sd_path(SdSession &s, const char *rel, char *out, int outSize);
 // Whole small files (ini). Returns bytes read, or -1.
 int sd_read_small(SdSession &s, const char *rel, char *buf, int max);
 bool sd_write_small(SdSession &s, const char *rel, const char *data, int len);
+// Append small text (launch marker). Opens r+ and seeks to the end; creates the file if missing.
+bool sd_append_small(SdSession &s, const char *rel, const char *data, int len);
 
 bool sd_exists(SdSession &s, const char *rel, uint32_t *size);
 bool sd_remove(SdSession &s, const char *rel);

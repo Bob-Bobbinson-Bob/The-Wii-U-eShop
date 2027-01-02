@@ -244,9 +244,9 @@ tickets only for titles the server has.
 
 ### Phase 0.1 — Grove control test (open, no build)
 
-Run this separately from the RE phases. With The Wii U Eshop off, the stock eShop on Pretendo shows only the
+Run this separately from the RE phases. With The Wii U eShop off, the stock eShop on Pretendo shows only the
 error page that asks for the original NNID; it has no Grove buttons. Open Grove's test page instead
-(the Grove server page, or the Grove (Pretendo) page in the old The Wii U Eshop v1.5.16 store) and press
+(the Grove server page, or the Grove (Pretendo) page in the old The Wii U eShop v1.5.16 store) and press
 its RetroArch and Nintendont buttons.
 
 - Count only the ticket result. With Inkay on, the task step fails with `105-1017` (§2).
@@ -539,7 +539,7 @@ title to the system Download Management:
     device ID 0, account ID 0;
   - append only, verify with the bucket walk, restore the old file on failure.
   Kept on purpose: a fixed ticket ID for a generated ticket (`0x0005…` | low 48 bits of the title
-  ID; PR: random low 48 bits) and the `The Wii U Eshop` app tag in the header inside the signature
+  ID; PR: random low 48 bits) and the `The Wii U eShop` app tag in the header inside the signature
   field. This check changed no code.
 - **Build after run 6: EC account reset, retry and network probe (run 7 froze).**
   `nim_resolve()` in `src/nus/nus_system.cpp` also took the optional exports `GetAccountId`,

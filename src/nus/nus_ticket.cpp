@@ -1,7 +1,7 @@
 /*
  * Derived from NUSspli (https://github.com/V10lator/NUSspli), GPLv3.
  * Copyright (c) 2019-2020 Pokes303, 2020-2024 V10lator.
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3.
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3.
  */
 #include "nus_ticket.h"
 
@@ -23,7 +23,7 @@ static void generate_header(uint32_t sig_type, const char *type, NusHeader *out)
     memcpy(out->magic_header, s_magic, sizeof(s_magic));
     // NUSspli writes its own name here; the backend identifies itself so a ticket can be told
     // apart from one produced by NUSspli itself.
-    memcpy(out->app, "The Wii U Eshop", 7);
+    memcpy(out->app, "The Wii U eShop", 7);
     memcpy(out->app_version, APPVERSION_STR, sizeof(APPVERSION_STR) - 1);
     memcpy(out->file_type, type, strlen(type));
     out->sig_type     = nus_wr32(sig_type);

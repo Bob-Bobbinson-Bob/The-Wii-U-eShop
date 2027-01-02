@@ -1,7 +1,7 @@
 /*
  * Handoff to the Wii U Download Management (nn::nim), after NUSspli PR #500
  * (src/ticket.c, src/nim.c, src/filesystem.c), GPLv3.
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3.
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3.
  */
 #include "nus_system.h"
 
@@ -41,9 +41,9 @@ static uint32_t ticket_record_size(const uint8_t *buf, uint32_t avail) {
     if (!buf || avail < sizeof(NusTicket)) return 0;
     const NusTicket *t = (const NusTicket *) buf;
     uint32_t hdr  = nus_rd32(t->total_hdr_size);
-    uint32_t size = (uint32_t) sizeof(NusTicket);
-    if (hdr > 0x14) size += hdr - 0x14;
-    return (size <= avail && size <= 0x1000) ? size : 0;
+    uint64_t size = (uint64_t) sizeof(NusTicket);
+    if (hdr > 0x14) size += (uint64_t) hdr - 0x14;
+    return (size <= avail && size <= 0x1000) ? (uint32_t) size : 0;
 }
 
 uint32_t nus_system_public_ticket_size(const uint8_t *cetk, uint32_t cetk_size, uint64_t tid) {

@@ -1,7 +1,7 @@
 /*
  * Derived from NUSspli (https://github.com/V10lator/NUSspli), GPLv3.
  * Copyright (c) 2019-2020 Pokes303, 2020-2024 V10lator.
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3.
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3.
  */
 #include "nus_crypto.h"
 
@@ -46,8 +46,15 @@ static inline void rng_run() {
     }
 }
 
+static volatile int s_key_lock = 0;
+static inline void key_lock() {
+    while (__sync_val_compare_and_swap(&s_key_lock, 0, 1) != 0) {}
+}
+static inline void key_unlock() { __sync_lock_release(&s_key_lock); }
+
 void nus_crypto_init() {
     __sync_lock_release(&s_rng_lock);
+    __sync_lock_release(&s_key_lock);
     reseed();
 }
 
@@ -98,18 +105,28 @@ static uint8_t s_common_key[16] = {0};
 
 bool nus_common_key(uint8_t out[16]) {
     if (s_common_key[0] == 0x00 && s_common_key[15] == 0x00) {
-        WiiUConsoleOTP otp;
-        memset(&otp, 0, sizeof(otp));
-        MochaUtilsStatus s = Mocha_InitLibrary();
-        if (s == MOCHA_RESULT_SUCCESS) {
-            OSTime t = OSGetSystemTime();
-            if (Mocha_ReadOTP(&otp) == MOCHA_RESULT_SUCCESS) {
-                OSBlockMove(s_common_key, otp.wiiUBank.wiiUCommonKey, 16, false);
-                t = OSGetSystemTime() - t;
-                nus_add_entropy(&t, sizeof(OSTime));
+        // /nus/version and the download job can ask for the key at the same time: only one
+        // thread may initialise Mocha and publish the key.
+        key_lock();
+        if (s_common_key[0] == 0x00 && s_common_key[15] == 0x00) {
+            uint8_t key[16] = {0};
+            WiiUConsoleOTP otp;
+            memset(&otp, 0, sizeof(otp));
+            MochaUtilsStatus s = Mocha_InitLibrary();
+            if (s == MOCHA_RESULT_SUCCESS) {
+                OSTime t = OSGetSystemTime();
+                if (Mocha_ReadOTP(&otp) == MOCHA_RESULT_SUCCESS) {
+                    memcpy(key, otp.wiiUBank.wiiUCommonKey, 16);
+                    t = OSGetSystemTime() - t;
+                    nus_add_entropy(&t, sizeof(OSTime));
+                }
+                Mocha_DeInitLibrary();
             }
-            Mocha_DeInitLibrary();
+            bool any = false;
+            for (int i = 0; i < 16; i++) any |= key[i] != 0;
+            if (any) memcpy(s_common_key, key, 16); // publish only a complete key
         }
+        key_unlock();
         bool any = false;
         for (int i = 0; i < 16; i++) any |= s_common_key[i] != 0;
         if (!any) return false;

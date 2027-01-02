@@ -32,7 +32,7 @@ Output: `tools/dm_tracer/dm-tracer.wps`.
 2. Delete old `sd:/wiiu/dm-tracer-*.log` files, if any. The plugin appends to its logs.
 3. Leave `enabled` in `sd:/wiiu/wiiu-eshop.ini` as it is for steps A–C. Read §3D before the eShop
    step: on Pretendo, the stock eShop page (`enabled=0`) shows only an error page and does not call
-   the task bridge. The task-call capture needs the older The Wii U Eshop v1.5.16 store with `enabled=1`.
+   the task bridge. The task-call capture needs the older The Wii U eShop v1.5.16 store with `enabled=1`.
 4. Restart the console and stay on the Wii U Menu for about 20 seconds. The Menu writer thread
    writes `dm-tracer-menu.log` about 4 seconds after the Menu is up; the Menu probe runs about
    6 seconds after the Menu is up, so the file has its probe lines before you continue. If the

@@ -15,6 +15,7 @@
 #include <zlib.h>
 
 #include "../../src/web_assets.cpp"
+#include "../../src/web_route.h"
 
 static int failures = 0;
 
@@ -38,7 +39,7 @@ static std::string source_file(const char *path) {
 static bool inflate(const WebAsset &a, std::vector<unsigned char> &out) {
     out.resize(a.rawLen);
     uLongf got = a.rawLen;
-    if (a.rawLen > WEB_BUF_SIZE) { fail("asset %s inflates to %u bytes, bigger than the buffer", a.path); return false; }
+    if (a.rawLen > WEB_BUF_SIZE) { fail("asset %s inflates beyond the web buffer", a.path); return false; }
     if (uncompress(out.data(), &got, a.gz, a.gzLen) != Z_OK || got != a.rawLen) {
         fail("asset %s does not inflate to its recorded size", a.path);
         return false;
@@ -58,6 +59,48 @@ static std::vector<unsigned char> read_file(const std::string &path) {
 }
 
 int main() {
+    // Routing regression: /ninja/store/ is 13 characters and must be stripped completely.
+    struct { const char *path; const char *rel; } routes[] = {
+        {"/ninja/store/meta/index.json", "meta/index.json"},
+        {"/ninja/store/data/videos.json", "data/videos.json"},
+        {"/ninja/store/", ""},
+        {"/ninja/store", nullptr},
+        {"/ninja/storex/a", nullptr},
+        {"/ninja/art/000500001010ed00.jpg", nullptr},
+    };
+    for (auto &r : routes) {
+        const char *got = web_store_rel(r.path);
+        if ((got == nullptr) != (r.rel == nullptr) || (got && strcmp(got, r.rel) != 0))
+            fail("web_store_rel(%s) returned the wrong pack path", r.path);
+    }
+    // Title artwork route: /title-art/<64 hex>.jpg|png -> lower-case file name.
+    std::string hexA(64, 'a'), hexB(64, 'B'), hexLong(65, 'a');
+    const std::string titleJpg = "/title-art/" + hexA + ".jpg";
+    const std::string titlePng = "/title-art/" + hexB + ".png";
+    const std::string wantPng = std::string(64, 'b') + ".png";
+    const std::string wantJpg = hexA + ".jpg";
+    struct { const char *path; const char *want; } titleRoutes[] = {
+        {titleJpg.c_str(), wantJpg.c_str()},
+        {titlePng.c_str(), wantPng.c_str()},
+        {"/title-art/not-a-hash.jpg", nullptr},
+        {"/title-art/0000000000000000000000000000000000000000000000000000000000000000.gif", nullptr},
+        {"/title-art/0000000000000000000000000000000000000000000000000000000000000000", nullptr},
+        {"/title-artx/0000000000000000000000000000000000000000000000000000000000000000.jpg", nullptr},
+        {"/ninja/art/000500001010ed00.jpg", nullptr},
+    };
+    for (auto &r : titleRoutes) {
+        char out[80] = "";
+        bool ok = web_title_art_name(r.path, out, (int) sizeof(out));
+        if ((r.want == nullptr) != !ok || (ok && strcmp(out, r.want) != 0))
+            fail("web_title_art_name(%s) returned the wrong name", r.path);
+    }
+    char tiny[4];
+    if (web_title_art_name(titleJpg.c_str(), tiny, (int) sizeof(tiny)))
+        fail("title route accepted a too small output buffer %s", titleJpg.c_str());
+    const std::string titleLong = "/title-art/" + hexLong + ".jpg";
+    char smallOut[40];
+    if (web_title_art_name(titleLong.c_str(), smallOut, (int) sizeof(smallOut)))
+        fail("title route accepted a 65-character hash %s", titleLong.c_str());
     for (int i = 1; i < WEB_ASSET_COUNT; i++) {
         if (strcmp(WEB_ASSETS[i - 1].path, WEB_ASSETS[i].path) >= 0) {
             fail("WEB_ASSETS is not sorted at %s (binary search would miss files)", WEB_ASSETS[i].path);

@@ -1,9 +1,9 @@
 /*
- * Store visual integration layer for The Wii U Eshop.
+ * Store visual integration layer for The Wii U eShop.
  * The original Nintendo eShop stylesheets (store/css/minified/*.css) are loaded before
- * eshop.css, so The Wii U Eshop keeps its own layout and every existing screen. This file only
+ * eshop.css, so The Wii U eShop keeps its own layout and every existing screen. This file only
  * fits the original eShop markup (home top grid, shelf rows, title page, My Menu) into
- * The Wii U Eshop's #main content area and connects the original controls to The Wii U Eshop actions.
+ * The Wii U eShop's #main content area and connects the original controls to The Wii U eShop actions.
  */
 
 /* ---------- Original home tile grid (top01_01 / .top-main) ---------- */
@@ -59,7 +59,7 @@
 #main .store-shelf .store-result-head .lhead-n { margin: 0 0 12px 4px; font-size: 20px; color: #666; }
 #main .store-shelf .store-result-foot { margin: 6px 0 12px 0; clear: both; }
 
-/* Original list row action column + The Wii U Eshop wish list button */
+/* Original list row action column + The Wii U eShop wish list button */
 #main .store-shelf .list-title-action .purchase { border: 0; cursor: pointer; }
 #main .store-shelf .list-title-action .wish { border: 0; border-radius: 0 0 20px 0; }
 #main .store-shelf .list-title-action .wish .chk,
@@ -79,7 +79,7 @@
 #main .store-shelf .list-title-action .purchase > span:before { content: none; display: none; }
 #main .store-shelf .list-title-summary .star-rating { display: block; float: left; width: 360px; height: 40px; line-height: 40px;
   margin: 4px 0 0 0; font-size: 22px; color: #787878; }
-/* The Wii U Eshop star sprite images are missing from the package, so draw the shelf-row
+/* The Wii U eShop star sprite images are missing from the package, so draw the shelf-row
    stars with text instead (5 grey stars with a coloured overlay). */
 #main .store-shelf .stars-s { width: 110px; height: 22px; background-image: none; overflow: hidden; white-space: nowrap;
   vertical-align: -3px; font-size: 18px; line-height: 22px; letter-spacing: 1px; }
@@ -99,7 +99,7 @@
   box-shadow: none; overflow: visible; text-align: right; white-space: nowrap; font-size: 24px; color: #333; }
 #main .store-shelf .store-empty { width: 1040px; }
 
-/* p-icon containers hold The Wii U Eshop's .pic spans */
+/* p-icon containers hold The Wii U eShop's .pic spans */
 #main .store-page .p-icon-wup-M,
 #main .store-page .p-icon-wup-L { display: block; }
 #main .store-page .p-icon-wup-M .pic { display: block; width: 110px; height: 110px; border-radius: 12px;
@@ -245,11 +245,11 @@
 #main .store-page#main-menu .history li:not(:first-child),
 #main .store-page#main-menu .setting li:not(:first-child) { margin-top: 12px; }
 
-/* The Wii U Eshop shelves below the original home tiles keep their own look */
+/* The Wii U eShop shelves below the original home tiles keep their own look */
 #main .store-home + .ribbon,
 #main .store-home ~ .ribbon:first-of-type { margin-top: 18px; }
 
-/* Original SPA host (home/top view inside an iframe on The Wii U Eshop page) */
+/* Original SPA host (home/top view inside an iframe on The Wii U eShop page) */
 body.store-host { overflow: hidden; }
 body.store-host #main { position: fixed; left: 0; top: 0; right: 0; bottom: 0; margin: 0; padding: 0; min-height: 0; overflow: hidden; z-index: 1; }
 body.store-host #dlstrip { z-index: 30; }

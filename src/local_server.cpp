@@ -12,7 +12,9 @@
 #include "nus/nus_api.h"
 #include "nus/nus_job.h"
 #include "nus/nus_tmd.h"
+#include "launch_marker.h"
 #include "web_assets.h"
+#include "web_route.h"
 
 #include <coreinit/title.h>
 #include <zlib.h>
@@ -126,6 +128,7 @@ static void reply_json(int c, const char *json) { reply(c, 200, "application/jso
 // Aroma's plugin memory is not exhausted.
 // ---------------------------------------------------------------------------
 static uint8_t s_webBuf[WEB_BUF_SIZE] __attribute__((aligned(0x40)));   // WEB_BUF_SIZE: web_assets.h
+static int s_httpLog = 0, s_packLog = 0, s_packFailLog = 0; // small diag budget per launch
 static OSMutex s_webMutex;   // one static inflate buffer, shared by the workers
 
 // The running eShop applet tells the console's region, so the built-in catalogue
@@ -154,9 +157,9 @@ static const char *const REGION_NAME[4]               = {"usa", "usa", "eur", "j
 static const WebAsset *builtin_catalog() { return REGION_CATALOG[console_region()]; }
 static const char *catalog_region_name() { return REGION_NAME[console_region()]; }
 
-// Inflate one asset into the shared buffer and answer. Scripts and styles carry a
-// ?v=NNN so the eShop may keep them; the page and the catalogue are never cached,
-// otherwise a plugin update could keep the old entry page alive.
+// Inflate one asset into the shared buffer and answer. Embedded page scripts, styles,
+// metadata and the catalogue are never cached: a plugin update must show the new page
+// at once, and the Wii U browser otherwise keeps an old eshop.js/store.js for a day.
 static bool web_send(int c, const WebAsset *a, bool cache) {
     bool ok = false;
     OSLockMutex(&s_webMutex);
@@ -165,6 +168,8 @@ static bool web_send(int c, const WebAsset *a, bool cache) {
         if (cache) reply_cached_asset(c, a->mime, s_webBuf, (int) out);
         else reply(c, 200, a->mime, s_webBuf, (int) out);
         ok = true;
+    } else if (s_packFailLog++ < 8) {
+        diag("web asset %s failed to inflate (raw %lu, out %lu)", a->path, (unsigned long) a->rawLen, (unsigned long) out);
     }
     OSUnlockMutex(&s_webMutex);
     return ok;
@@ -188,6 +193,16 @@ static_assert((STORE_ART_SIZE + STORE_PACK_CHUNK_SIZE - 1) / STORE_PACK_CHUNK_SI
 static StorePackHeader s_coreHdr, s_artHdr;
 static int s_coreState = 0; // 0 = not checked, 1 = validated, -1 = unusable (under s_storeMutex)
 static int s_artState = 0;
+// Artwork being downloaded into store-art.pack.part: its header, index and hash table are at
+// the start of the file, so artwork whose data chunks have arrived can be served before the
+// full download finishes. s_artPartState and its hash table use s_artHash; the final artwork
+// pack validation resets this state before it overwrites s_artHash.
+static uint8_t s_artPartChunkOk[8];
+static StorePackHeader s_artPartHdr;
+static int s_artPartState = 0; // 0 = not checked, 1 = valid index, -1 = check failed at this size
+static uint32_t s_artPartBadSize = 0;
+static volatile uint32_t s_artPartReadyBytes = 0; // bytes safely written in this download
+static volatile uint32_t s_artPartEpoch = 1; // changes when the partial download restarts/truncates
 static uint8_t s_phIcon[2048], s_phMovie[2048]; // placeholders copied from the core pack
 static uint32_t s_phIconLen = 0, s_phMovieLen = 0;
 static volatile uint32_t s_lastWebReqMs = 0; // last store HTTP request, ms (download throttling)
@@ -204,7 +219,14 @@ static const char *web_mime(const char *path) {
     if (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg")) return "image/jpeg";
     if (!strcasecmp(dot, ".gif")) return "image/gif";
     if (!strcasecmp(dot, ".svg")) return "image/svg+xml";
+    if (!strcasecmp(dot, ".bmp")) return "image/bmp";
     return "application/octet-stream";
+}
+
+static bool web_is_image(const char *path) {
+    const char *dot = strrchr(path, '.');
+    return dot && (!strcasecmp(dot, ".png") || !strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") ||
+                  !strcasecmp(dot, ".gif") || !strcasecmp(dot, ".svg") || !strcasecmp(dot, ".bmp"));
 }
 
 struct PackSrvInfo {
@@ -233,6 +255,8 @@ static PackSrvInfo pack_srv(int which) {
 struct PackReadCtx {
     FSFileHandle h;
 };
+
+static void art_part_reset_locked();
 
 // All pack reads run with s_storeMutex held (sd_read_at uses the shared session buffer).
 static bool pack_read_at(void *ctx, uint32_t off, void *out, uint32_t len) {
@@ -266,7 +290,10 @@ static void pack_invalidate_locked(PackSrvInfo &p) {
     *p.state = -1;
     if (store_sd_ensure_locked()) sd_remove(s_storeSd, p.markerRel);
     if (strcmp(p.name, "core") == 0) store_pack_eshop_core_bad();
-    else store_pack_eshop_art_bad();
+    else {
+        art_part_reset_locked();
+        store_pack_eshop_art_bad();
+    }
     diag("store-pack: %s pack is damaged; removed its ready marker for repair", p.name);
 }
 
@@ -290,6 +317,12 @@ static bool pack_srv_ready_locked(int which) {
     StorePackHeader h;
     ok = ok && store_pack_header_parse(raw, &h) && store_pack_header_matches(&h, p.size, p.files, p.buckets);
     if (ok) {
+        // The partial-artwork index uses the same s_artHash buffer: its state must be
+        // revalidated before it is used again after this final pack validation.
+        if (which == 1) {
+            s_artPartState = 0;
+            memset(s_artPartChunkOk, 0, sizeof(s_artPartChunkOk));
+        }
         PackReadCtx rc{fh};
         ok = store_pack_validate(pack_read_at, &rc, &h, p.hash, p.buckets * 2u);
         if (ok) *p.hdr = h;
@@ -340,14 +373,23 @@ static bool store_core_ready() {
 // untouched so the caller can send a placeholder or 404.
 static bool web_send_pack_file(int c, int which, const char *rel, const char *mime, const char *cacheControl) {
     OSLockMutex(&s_storeMutex);
-    if (!pack_srv_ready_locked(which) || !store_sd_ensure_locked()) {
+    PackSrvInfo p = pack_srv(which);
+    if (!pack_srv_ready_locked(which)) {
+        if (s_packFailLog++ < 8) diag("store-pack: %s not served: %s pack is not ready", rel, p.name);
         OSUnlockMutex(&s_storeMutex);
         return false;
     }
-    PackSrvInfo p = pack_srv(which);
+    if (!store_sd_ensure_locked()) {
+        if (s_packFailLog++ < 8) diag("store-pack: %s not served: SD session unavailable", rel);
+        OSUnlockMutex(&s_storeMutex);
+        return false;
+    }
     FSFileHandle fh = 0;
     uint32_t fsz = 0;
     if (!sd_open_read(s_storeSd, p.packRel, &fh, &fsz) || fsz != p.size) {
+        if (s_packFailLog++ < 8)
+            diag("store-pack: cannot open %s for %s (file %u bytes, pack %u bytes)", p.packRel, rel, (unsigned) fsz,
+                 (unsigned) p.size);
         OSUnlockMutex(&s_storeMutex);
         return false;
     }
@@ -358,6 +400,7 @@ static bool web_send_pack_file(int c, int which, const char *rel, const char *mi
         bool corrupt = lr < 0 || (lr == 1 && (uint64_t) off + size > p.size);
         sd_close(s_storeSd, fh);
         if (corrupt) pack_invalidate_locked(p);
+        else if (s_packFailLog++ < 8) diag("store-pack: %s not found in %s pack", rel, p.name);
         OSUnlockMutex(&s_storeMutex);
         if (corrupt) diag("store-pack: corrupt index/lookup for %s in the %s pack", rel, p.name);
         return false;
@@ -366,6 +409,7 @@ static bool web_send_pack_file(int c, int which, const char *rel, const char *mi
         sd_close(s_storeSd, fh);
         pack_invalidate_locked(p);
         OSUnlockMutex(&s_storeMutex);
+        if (s_packFailLog++ < 8) diag("store-pack: %s failed its chunk check in the %s pack", rel, p.name);
         return false;
     }
     char h[360];
@@ -382,6 +426,11 @@ static bool web_send_pack_file(int c, int which, const char *rel, const char *mi
         done += (uint32_t) n;
     }
     sd_close(s_storeSd, fh);
+    if (sent && done == size) {
+        if (s_packLog++ < 16) diag("store-pack: served %s (%lu bytes)", rel, (unsigned long) size);
+    } else if (s_packFailLog++ < 8) {
+        diag("store-pack: send failed for %s (%lu of %lu bytes)", rel, (unsigned long) done, (unsigned long) size);
+    }
     OSUnlockMutex(&s_storeMutex);
     return true;
 }
@@ -437,19 +486,577 @@ static bool web_send_placeholder(int c, bool movie) {
     return sent;
 }
 
-// Artwork: serve from the artwork pack as soon as it is ready; otherwise answer with the
-// built-in placeholder, so the page keeps its layout and download never breaks it.
+// ---------------------------------------------------------------------------
+// Title-page artwork (banners and screenshots) fetched on demand from Nintendo's CDN.
+// The page asks for /title-art/<hash>.<jpg|png>; the file is cached on the SD card at
+// wiiu/wiiu-eshop/title-art/<name>. A missing file gets a placeholder and is queued for a
+// low-priority background thread that downloads it over HTTPS, checks the file signature
+// and renames the .part file into place. The page keeps polling /__wiiueshop__/art-ready and
+// swaps in the real image when it arrives.
+// ---------------------------------------------------------------------------
+#define TITLE_ART_DIR_REL "wiiu/wiiu-eshop/title-art"
+#define TITLE_ART_REL_FMT "wiiu/wiiu-eshop/title-art/%s"
+#define TITLE_ART_HOST "kanzashi-wup.cdn.nintendo.net"
+#define TITLE_ART_MAX (4u * 1024u * 1024u)
+#define TITLE_ART_Q 32
+#define TITLE_ART_NAME_MAX 72
+
+static char s_titleQ[TITLE_ART_Q][TITLE_ART_NAME_MAX];
+static int s_titleQHead = 0, s_titleQCount = 0;
+static char s_titleFail[TITLE_ART_Q][TITLE_ART_NAME_MAX];
+static int s_titleFailCount = 0, s_titleFailNext = 0;
+static volatile int s_titleLock = 0;
+static volatile int s_titleThreadStarted = 0;
+static volatile uint32_t s_titleInst = 0;
+static int s_titleDiag = 0;
+static OSThread s_titleThread __attribute__((aligned(16)));
+static uint8_t s_titleStack[0x9000] __attribute__((aligned(16)));
+static SdSession s_titleSd;
+
+static bool title_lock() {
+    for (int i = 0; i < 200; i++) {
+        if (__atomic_exchange_n(&s_titleLock, 1, __ATOMIC_ACQUIRE) == 0) return true;
+        OSSleepTicks(OSMillisecondsToTicks(1));
+    }
+    return false;
+}
+static void title_unlock() { __atomic_store_n(&s_titleLock, 0, __ATOMIC_RELEASE); }
+
+static bool title_failed_locked(const char *name) {
+    for (int i = 0; i < s_titleFailCount; i++)
+        if (strcmp(s_titleFail[i], name) == 0) return true;
+    return false;
+}
+
+static bool title_is_failed(const char *name) {
+    if (!title_lock()) return false;
+    bool r = title_failed_locked(name);
+    title_unlock();
+    return r;
+}
+
+// Transient network failures are retried a few times, then the name is marked failed for this
+// eShop instance so the page stops polling it every 2 seconds.
+static char s_titleTryName[TITLE_ART_Q][TITLE_ART_NAME_MAX];
+static int s_titleTryN[TITLE_ART_Q];
+static int s_titleTryCount = 0, s_titleTryNext = 0;
+
+static int title_attempt_add(const char *name) {
+    int n = 0;
+    if (title_lock()) {
+        int idx = -1;
+        for (int i = 0; i < s_titleTryCount; i++)
+            if (strcmp(s_titleTryName[i], name) == 0) { idx = i; break; }
+        if (idx < 0) {
+            if (s_titleTryCount < TITLE_ART_Q) {
+                idx = s_titleTryCount++;
+            } else {
+                idx = s_titleTryNext;
+                s_titleTryNext = (s_titleTryNext + 1) % TITLE_ART_Q;
+            }
+            snprintf(s_titleTryName[idx], TITLE_ART_NAME_MAX, "%s", name);
+            s_titleTryN[idx] = 0;
+        }
+        n = ++s_titleTryN[idx];
+        title_unlock();
+    }
+    return n;
+}
+
+static bool title_queued_locked(const char *name) {
+    for (int i = 0; i < s_titleQCount; i++) {
+        int idx = (s_titleQHead + i) % TITLE_ART_Q;
+        if (strcmp(s_titleQ[idx], name) == 0) return true;
+    }
+    return false;
+}
+
+static void title_mark_failed(const char *name) {
+    if (!title_lock()) return;
+    if (!title_failed_locked(name)) {
+        int idx;
+        if (s_titleFailCount < TITLE_ART_Q) {
+            idx = s_titleFailCount++;
+        } else {
+            idx = s_titleFailNext;
+            s_titleFailNext = (s_titleFailNext + 1) % TITLE_ART_Q;
+        }
+        snprintf(s_titleFail[idx], TITLE_ART_NAME_MAX, "%s", name);
+    }
+    title_unlock();
+}
+
+static void title_reset_state() {
+    __atomic_store_n(&s_titleLock, 0, __ATOMIC_RELEASE);
+    s_titleQHead = s_titleQCount = 0;
+    s_titleFailCount = 0;
+    s_titleFailNext = 0;
+    s_titleTryCount = 0;
+    s_titleTryNext = 0;
+    __atomic_store_n(&s_titleDiag, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_titleThreadStarted, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_titleInst, 0u, __ATOMIC_RELEASE);
+}
+
+static int title_queue_len() {
+    if (!title_lock()) return 0;
+    int n = s_titleQCount;
+    title_unlock();
+    return n;
+}
+
+static int title_dl_main(int argc, const char **argv);
+
+static void title_start_thread() {
+    if (__atomic_load_n(&s_titleInst, __ATOMIC_ACQUIRE) != (uint32_t) g_es_instance) return;
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&s_titleThreadStarted, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    memset(&s_titleThread, 0, sizeof(s_titleThread));
+    if (!OSCreateThread(&s_titleThread, (OSThreadEntryPointFn) title_dl_main, 0, nullptr,
+                        s_titleStack + sizeof(s_titleStack), sizeof(s_titleStack), 30,
+                        (OSThreadAttributes) (OS_THREAD_ATTRIB_AFFINITY_ANY | OS_THREAD_ATTRIB_DETACHED))) {
+        __atomic_store_n(&s_titleThreadStarted, 0, __ATOMIC_RELEASE);
+        if (__atomic_fetch_add(&s_titleDiag, 1, __ATOMIC_RELAXED) < 24) diag("title-art: cannot start downloader");
+        return;
+    }
+    OSSetThreadName(&s_titleThread, "The Wii U eShop title art");
+    OSResumeThread(&s_titleThread);
+}
+
+static void title_enqueue(const char *name) {
+    if (!name || !name[0]) return;
+    bool start = false;
+    if (title_lock()) {
+        if (!title_failed_locked(name) && !title_queued_locked(name) && s_titleQCount < TITLE_ART_Q) {
+            int idx = (s_titleQHead + s_titleQCount) % TITLE_ART_Q;
+            snprintf(s_titleQ[idx], TITLE_ART_NAME_MAX, "%s", name);
+            s_titleQCount++;
+        }
+        start = s_titleQCount > 0 && !__atomic_load_n(&s_titleThreadStarted, __ATOMIC_ACQUIRE);
+        title_unlock();
+    }
+    if (start) title_start_thread();
+}
+
+static bool title_pop(char *out, int cap) {
+    bool have = false;
+    if (title_lock()) {
+        if (s_titleQCount > 0) {
+            snprintf(out, (size_t) cap, "%s", s_titleQ[s_titleQHead]);
+            s_titleQHead = (s_titleQHead + 1) % TITLE_ART_Q;
+            s_titleQCount--;
+            have = true;
+        }
+        title_unlock();
+    }
+    return have;
+}
+
+static bool title_keep_going() {
+    uint32_t inst = __atomic_load_n(&s_titleInst, __ATOMIC_ACQUIRE);
+    return !__atomic_load_n(&s_closing, __ATOMIC_RELAXED) && inst != 0 && (uint32_t) g_es_instance == inst;
+}
+
+struct TitleSinkCtx {
+    SdSession *sd;
+    FSFileHandle h;
+    bool open;
+    char part[136];
+};
+
+static bool title_sink_open(void *vctx, uint32_t resumeFrom, bool append) {
+    TitleSinkCtx *c = (TitleSinkCtx *) vctx;
+    c->h = 0;
+    c->open = false;
+    if (append || resumeFrom != 0) return false;
+    if (!sd_open_write(*c->sd, c->part, &c->h)) return false;
+    c->open = true;
+    return true;
+}
+
+static bool title_sink_write(void *vctx, const uint8_t *data, uint32_t len) {
+    TitleSinkCtx *c = (TitleSinkCtx *) vctx;
+    if (!c->open) return false;
+    while (len > 0) {
+        uint32_t n = len < sizeof(c->sd->buf) ? len : (uint32_t) sizeof(c->sd->buf);
+        memcpy(c->sd->buf, data, n);
+        if (!sd_write_chunk(*c->sd, c->h, c->sd->buf, n)) return false;
+        data += n;
+        len -= n;
+    }
+    return true;
+}
+
+static bool title_sink_finish(void *vctx) {
+    TitleSinkCtx *c = (TitleSinkCtx *) vctx;
+    if (!c->open) return false;
+    bool ok = sd_flush(*c->sd, c->h);
+    sd_close(*c->sd, c->h);
+    c->open = false;
+    return ok;
+}
+
+static bool title_image_magic_ok(SdSession &sd, const char *rel, const char *name) {
+    char head[16];
+    int n = sd_read_small(sd, rel, head, (int) sizeof(head));
+    if (n < 8) return false;
+    const unsigned char *u = (const unsigned char *) head;
+    if (strcmp(name + 64, ".png") == 0)
+        return u[0] == 0x89 && u[1] == 0x50 && u[2] == 0x4E && u[3] == 0x47 && u[4] == 0x0D && u[5] == 0x0A &&
+               u[6] == 0x1A && u[7] == 0x0A;
+    return u[0] == 0xFF && u[1] == 0xD8 && u[2] == 0xFF;
+}
+
+static int title_dl_main(int, const char **) {
+    uint32_t inst = __atomic_load_n(&s_titleInst, __ATOMIC_ACQUIRE);
+    if (inst == 0) inst = (uint32_t) g_es_instance;
+    bool sdOk = false;
+    while (title_keep_going()) {
+        char name[TITLE_ART_NAME_MAX];
+        if (!title_pop(name, sizeof(name))) {
+            OSSleepTicks(OSMillisecondsToTicks(100));
+            continue;
+        }
+        if (title_is_failed(name)) continue;
+        char rel[128], part[136], reqPath[96];
+        snprintf(rel, sizeof(rel), TITLE_ART_REL_FMT, name);
+        snprintf(part, sizeof(part), TITLE_ART_REL_FMT ".part", name);
+        snprintf(reqPath, sizeof(reqPath), "/i/%s", name);
+        if (!sdOk) {
+            sdOk = sd_begin(s_titleSd);
+            if (sdOk) sd_mkdirs(s_titleSd, TITLE_ART_DIR_REL);
+        }
+        if (!sdOk) {
+            OSSleepTicks(OSMillisecondsToTicks(500));
+            continue;
+        }
+        // A duplicate queue entry can be added while this file is downloading; after the first
+        // copy is cached, skip the duplicate instead of downloading and replacing it again.
+        uint32_t have = 0;
+        if (sd_exists(s_titleSd, rel, &have) && have > 0 && have <= TITLE_ART_MAX) continue;
+        TitleSinkCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.sd = &s_titleSd;
+        snprintf(ctx.part, sizeof(ctx.part), "%s", part);
+        HttpsFileSink sink = {&ctx, title_sink_open, title_sink_write, title_sink_finish};
+        int httpStatus = 0, detail = 0;
+        int r = https_download_file_sink(TITLE_ART_HOST, reqPath, 0, TITLE_ART_MAX, title_keep_going, nullptr, nullptr, &sink,
+                                         &httpStatus, &detail);
+        bool magic = r == HTTPS_FILE_OK && title_image_magic_ok(s_titleSd, part, name);
+        bool ok = false;
+        if (magic) {
+            ok = sd_rename(s_titleSd, part, rel);
+            if (__atomic_fetch_add(&s_titleDiag, 1, __ATOMIC_RELAXED) < 24)
+                diag("title-art: cached %s (%s)", name, ok ? "ok" : "rename failed");
+        } else if (__atomic_fetch_add(&s_titleDiag, 1, __ATOMIC_RELAXED) < 24) {
+            diag("title-art: fetch failed for %s (r=%d http=%d detail=%d)", name, r, httpStatus, detail);
+        }
+        if (!ok) sd_remove(s_titleSd, part);
+        if (r == HTTPS_FILE_PAUSED) continue;
+        if (!ok) {
+            int attempts = title_attempt_add(name);
+            bool permanent = httpStatus == 404 || httpStatus == 410 || r == HTTPS_FILE_TOO_BIG ||
+                             (r == HTTPS_FILE_OK && !magic);
+            if (permanent || (attempts > 0 && attempts >= 3)) title_mark_failed(name);
+            else title_enqueue(name);
+        }
+    }
+    if (sdOk) sd_end(s_titleSd);
+    if (__atomic_load_n(&s_titleInst, __ATOMIC_ACQUIRE) == inst)
+        __atomic_store_n(&s_titleThreadStarted, 0, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static void web_send_title_art(int c, const char *name) {
+    if (title_is_failed(name)) {
+        web_send_placeholder(c, false);
+        return;
+    }
+    char rel[128];
+    snprintf(rel, sizeof(rel), TITLE_ART_REL_FMT, name);
+    const char *mime = strcmp(name + 64, ".png") == 0 ? "image/png" : "image/jpeg";
+    OSLockMutex(&s_storeMutex);
+    bool sdOk = store_sd_ensure_locked();
+    FSFileHandle fh = 0;
+    uint32_t size = 0;
+    bool open = sdOk && sd_exists(s_storeSd, rel, &size) && size > 0 && size <= TITLE_ART_MAX &&
+                sd_open_read(s_storeSd, rel, &fh, &size);
+    if (!open) {
+        OSUnlockMutex(&s_storeMutex);
+        if (sdOk) title_enqueue(name);
+        web_send_placeholder(c, false);
+        return;
+    }
+    char h[360];
+    int hn = snprintf(h, sizeof(h),
+                      "HTTP/1.0 200 OK\r\nContent-Type: %s\r\nContent-Length: %lu\r\n"
+                      "Access-Control-Allow-Origin: *\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n",
+                      mime, (unsigned long) size);
+    bool sent = hn > 0 && send_all(c, h, hn);
+    uint32_t done = 0;
+    while (sent && done < size) {
+        int n = sd_read_pos(s_storeSd, fh, done, (int) (size - done));
+        if (n <= 0) break;
+        sent = send_all(c, s_storeSd.buf, n);
+        done += (uint32_t) n;
+    }
+    sd_close(s_storeSd, fh);
+    OSUnlockMutex(&s_storeMutex);
+}
+
+static int hexv(char ch);
+
+// Maps /archive-thumbs/<64 hex>.jpg or /ninja/art/<16 hex>.jpg to its pack path.
+static bool art_req_to_rel(const char *path, char *rel, int relCap, bool *movie) {
+    const char *name;
+    bool mov;
+    if (strncmp(path, "/archive-thumbs/", 16) == 0) {
+        name = path + 16;
+        mov = true;
+        if (strlen(name) != 68 || strcmp(name + 64, ".jpg") != 0) return false;
+        for (int i = 0; i < 64; i++) if (hexv(name[i]) < 0) return false;
+    } else if (strncmp(path, "/ninja/art/", 11) == 0) {
+        name = path + 11;
+        mov = false;
+        if (strlen(name) != 20 || strcmp(name + 16, ".jpg") != 0) return false;
+        for (int i = 0; i < 16; i++) if (hexv(name[i]) < 0) return false;
+    } else {
+        return false;
+    }
+    int n = snprintf(rel, (size_t) relCap, "%s%s", mov ? "archive-thumbs/" : "art/", name);
+    if (movie) *movie = mov;
+    return n > 0 && n < relCap;
+}
+
+static void art_part_reset_locked() {
+    s_artPartState = 0;
+    s_artPartBadSize = 0;
+    memset(s_artPartChunkOk, 0, sizeof(s_artPartChunkOk));
+    __atomic_store_n(&s_artPartReadyBytes, 0, __ATOMIC_SEQ_CST);
+    uint32_t ep = __atomic_load_n(&s_artPartEpoch, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_artPartEpoch, ep + 1u, __ATOMIC_SEQ_CST);
+}
+
+// Validates the header, index and hash table of a partial artwork pack. The index and hash
+// table sit before the data (first ~1 MB), so this works while the download is still running.
+static bool art_part_validate_locked() {
+    if (s_artPartState == 1) return true;
+    if (!store_sd_ensure_locked()) return false;
+    if (s_artPartState < 0) {
+        // A failed check is retried when the part file has grown (or the downloader resets it),
+        // so a transient SD read error cannot disable partial serving for the whole download.
+        uint32_t cur = 0;
+        if (sd_exists(s_storeSd, STORE_ART_PART_REL, &cur) && cur == s_artPartBadSize) return false;
+        s_artPartState = 0;
+    }
+    FSFileHandle fh = 0;
+    uint32_t fsz = 0;
+    if (!sd_open_read(s_storeSd, STORE_ART_PART_REL, &fh, &fsz)) return false;
+    if (fsz < STORE_PACK_HEADER_SIZE) {
+        sd_close(s_storeSd, fh);
+        return false;
+    }
+    uint8_t raw[STORE_PACK_HEADER_SIZE];
+    bool hdrOk = sd_read_at(s_storeSd, fh, 0, raw, sizeof(raw)) == (int) sizeof(raw);
+    StorePackHeader h;
+    hdrOk = hdrOk && store_pack_header_parse(raw, &h) &&
+             store_pack_header_matches(&h, STORE_ART_SIZE, STORE_ART_FILES, STORE_ART_HASH_BUCKETS);
+    if (!hdrOk) {
+        // Still being written (or damaged): header checks are a single small read, so retry later.
+        sd_close(s_storeSd, fh);
+        return false;
+    }
+    if (fsz < h.dataOffset) { // index/hash table not fully written yet
+        sd_close(s_storeSd, fh);
+        return false;
+    }
+    PackReadCtx rc{fh};
+    bool ok = store_pack_validate(pack_read_at, &rc, &h, s_artHash, STORE_ART_HASH_BUCKETS * 2u);
+    sd_close(s_storeSd, fh);
+    if (!ok) {
+        s_artPartState = -1; // present but damaged; retry after more bytes arrive
+        s_artPartBadSize = fsz;
+        return false;
+    }
+    s_artPartHdr = h;
+    memset(s_artPartChunkOk, 0, sizeof(s_artPartChunkOk));
+    s_artPartState = 1;
+    diag("store-pack: eShop artwork part index ready (%u bytes downloaded)", (unsigned) fsz);
+    return true;
+}
+
+static bool art_part_chunk_ok_locked(FSFileHandle fh, uint32_t fsz, uint32_t chunk) {
+    if (s_artPartState != 1 || chunk >= s_artPartHdr.chunkCount) return false;
+    uint64_t start = (uint64_t) s_artPartHdr.indexOffset + (uint64_t) chunk * s_artPartHdr.chunkSize;
+    uint64_t end = start + s_artPartHdr.chunkSize;
+    if (end > s_artPartHdr.totalSize) end = s_artPartHdr.totalSize;
+    uint32_t ready = __atomic_load_n(&s_artPartReadyBytes, __ATOMIC_SEQ_CST);
+    uint32_t avail = fsz < ready ? fsz : ready;
+    if ((uint64_t) avail < end) return false; // not downloaded yet
+    uint32_t byte = chunk >> 3, bit = 1u << (chunk & 7u);
+    if (byte < sizeof(s_artPartChunkOk) && (s_artPartChunkOk[byte] & bit)) return true;
+    PackReadCtx rc{fh};
+    if (!store_pack_check_chunk(pack_read_at, &rc, &s_artPartHdr, chunk)) return false; // torn/stale: try later
+    if (byte < sizeof(s_artPartChunkOk)) s_artPartChunkOk[byte] |= (uint8_t) bit;
+    return true;
+}
+
+// Serves artwork from the partial download when its header/index are valid and all chunks of
+// the asset are present and match the manifest. Returns false when the asset is not there yet.
+static bool web_send_part_art(int c, const char *rel, const char *mime) {
+    OSLockMutex(&s_storeMutex);
+    if (!art_part_validate_locked()) {
+        OSUnlockMutex(&s_storeMutex);
+        return false;
+    }
+    FSFileHandle fh = 0;
+    uint32_t fsz = 0;
+    if (!store_sd_ensure_locked() || !sd_open_read(s_storeSd, STORE_ART_PART_REL, &fh, &fsz)) {
+        OSUnlockMutex(&s_storeMutex);
+        return false;
+    }
+    PackReadCtx rc{fh};
+    uint32_t off = 0, size = 0;
+    int lr = store_pack_lookup(pack_read_at, &rc, &s_artPartHdr, s_artHash, rel, &off, &size);
+    bool ok = lr == 1 && size > 0 && off >= s_artPartHdr.dataOffset &&
+              (uint64_t) off + size <= (uint64_t) s_artPartHdr.totalSize;
+    if (ok && size > 0) {
+        uint32_t first = (uint32_t) ((off - s_artPartHdr.indexOffset) / s_artPartHdr.chunkSize);
+        uint32_t last  = (uint32_t) (((uint64_t) off + size - 1u - s_artPartHdr.indexOffset) / s_artPartHdr.chunkSize);
+        for (uint32_t ch = first; ch <= last; ch++)
+            if (!art_part_chunk_ok_locked(fh, fsz, ch)) { ok = false; break; }
+    }
+    if (!ok) {
+        sd_close(s_storeSd, fh);
+        OSUnlockMutex(&s_storeMutex);
+        return false;
+    }
+    char h[360];
+    int hn = snprintf(h, sizeof(h),
+                      "HTTP/1.0 200 OK\r\nContent-Type: %s\r\nContent-Length: %lu\r\n"
+                      "Access-Control-Allow-Origin: *\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n",
+                      mime, (unsigned long) size);
+    bool sent = hn > 0 && send_all(c, h, hn);
+    uint32_t done = 0;
+    while (sent && done < size) {
+        int n = sd_read_pos(s_storeSd, fh, off + done, (int) (size - done));
+        if (n <= 0) break;
+        sent = send_all(c, s_storeSd.buf, n);
+        done += (uint32_t) n;
+    }
+    sd_close(s_storeSd, fh);
+    OSUnlockMutex(&s_storeMutex);
+    return true;
+}
+
+// /__wiiueshop__/art-ready?p=<path>,<path>... -> {"full":0|1,"r":"101...","e":<epoch>}.
+// The page uses one small request to learn which pending artwork images are now available,
+// instead of asking again for each missing image.
+static void handle_art_ready(int c, const char *q) {
+    uint32_t epoch = __atomic_load_n(&s_artPartEpoch, __ATOMIC_SEQ_CST);
+    char list[1800];
+    if (!qparam(q, "p", list, sizeof(list))) {
+        char je[96];
+        snprintf(je, sizeof(je), "{\"full\":0,\"r\":\"\",\"e\":%lu}", (unsigned long) epoch);
+        reply_json(c, je);
+        return;
+    }
+    bool full = store_pack_art_ready();
+    char bits[40];
+    int n = 0;
+    OSLockMutex(&s_storeMutex);
+    if (full && !pack_srv_ready_locked(1)) full = false;
+    bool openPart = false;
+    bool fullOpen = false;
+    FSFileHandle fh = 0, fullFh = 0;
+    uint32_t fsz = 0, fullFsz = 0;
+    uint32_t avail = 0;
+    if (full) {
+        fullOpen = store_sd_ensure_locked() && sd_open_read(s_storeSd, STORE_ART_PACK_REL, &fullFh, &fullFsz) &&
+                   fullFsz == STORE_ART_SIZE;
+        if (!fullOpen) full = false;
+    }
+    if (!full && art_part_validate_locked() && store_sd_ensure_locked() &&
+        sd_open_read(s_storeSd, STORE_ART_PART_REL, &fh, &fsz)) {
+        uint32_t ready = __atomic_load_n(&s_artPartReadyBytes, __ATOMIC_SEQ_CST);
+        avail = fsz < ready ? fsz : ready;
+        openPart = true;
+    }
+    char pendingTitle[32][TITLE_ART_NAME_MAX];
+    int pendingTitleN = 0;
+    char *p = list;
+    while (p && *p && n < 32) {
+        char *comma = strchr(p, ',');
+        if (comma) *comma = '\0';
+        char rel[128];
+        bool movie = false;
+        char titleName[TITLE_ART_NAME_MAX];
+        char state = '0';
+        if (web_title_art_name(p, titleName, sizeof(titleName))) {
+            if (title_is_failed(titleName)) {
+                state = '2';
+            } else {
+                char trel[128];
+                snprintf(trel, sizeof(trel), TITLE_ART_REL_FMT, titleName);
+                uint32_t tsz = 0;
+                if (store_sd_ensure_locked() && sd_exists(s_storeSd, trel, &tsz) && tsz > 0 && tsz <= TITLE_ART_MAX) {
+                    state = '1';
+                } else if (pendingTitleN < 32) {
+                    snprintf(pendingTitle[pendingTitleN++], TITLE_ART_NAME_MAX, "%s", titleName);
+                }
+            }
+        } else if (art_req_to_rel(p, rel, sizeof(rel), &movie)) {
+            bool ok = false;
+            if (full) {
+                PackReadCtx frc{fullFh};
+                uint32_t fo = 0, fs = 0;
+                int flr = store_pack_lookup(pack_read_at, &frc, &s_artHdr, s_artHash, rel, &fo, &fs);
+                ok = flr == 1 && fs > 0 && (uint64_t) fo + fs <= STORE_ART_SIZE;
+            } else if (openPart) {
+                PackReadCtx rc{fh};
+                uint32_t off = 0, size = 0;
+                int lr = store_pack_lookup(pack_read_at, &rc, &s_artPartHdr, s_artHash, rel, &off, &size);
+                ok = lr == 1 && size > 0 && off >= s_artPartHdr.dataOffset &&
+                     (uint64_t) off + size <= (uint64_t) avail &&
+                     (uint64_t) off + size <= (uint64_t) s_artPartHdr.totalSize;
+                if (ok) {
+                    uint32_t first = (uint32_t) ((off - s_artPartHdr.indexOffset) / s_artPartHdr.chunkSize);
+                    uint32_t last  = (uint32_t) (((uint64_t) off + size - 1u - s_artPartHdr.indexOffset) /
+                                                 s_artPartHdr.chunkSize);
+                    for (uint32_t ch = first; ch <= last; ch++)
+                        if (!art_part_chunk_ok_locked(fh, fsz, ch)) { ok = false; break; }
+                }
+            }
+            state = ok ? '1' : '0';
+        }
+        bits[n++] = state;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    if (openPart) sd_close(s_storeSd, fh);
+    if (fullOpen) sd_close(s_storeSd, fullFh);
+    OSUnlockMutex(&s_storeMutex);
+    for (int ti = 0; ti < pendingTitleN; ti++) title_enqueue(pendingTitle[ti]);
+    bits[n] = '\0';
+    char j[128];
+    snprintf(j, sizeof(j), "{\"full\":%d,\"r\":\"%s\",\"e\":%lu}", full ? 1 : 0, bits, (unsigned long) epoch);
+    reply_json(c, j);
+}
+
+// Artwork: serve from the verified artwork pack, else from the already-downloaded verified
+// part of store-art.pack.part, else with the built-in placeholder. The page keeps its layout
+// and download never breaks it; placeholders ask again when the artwork arrives.
 static void web_send_art(int c, const char *rel, bool movie) {
-    if (store_pack_art_ready() && web_send_pack_file(c, 1, rel, web_mime(rel), "public, max-age=86400")) return;
+    const char *mime = web_mime(rel);
+    if (store_pack_art_ready() && web_send_pack_file(c, 1, rel, mime, "no-store")) return;
+    if (!store_pack_art_ready() && web_send_part_art(c, rel, mime)) return;
     web_send_placeholder(c, movie);
 }
 
 static void web_send_core(int c, const char *rel, bool cache) {
-    const char *cc = cache ? "public, max-age=86400" : "no-store";
+    const char *cc = (cache && !web_is_image(rel)) ? "public, max-age=86400" : "no-store";
     if (!web_send_pack_file(c, 0, rel, web_mime(rel), cc)) reply(c, 404, "text/plain", "not found", 9);
 }
-
-static int hexv(char ch);
 
 static void store_pack_mb(uint32_t bytes, char *out, size_t cap) {
     unsigned long long tenths = ((unsigned long long) bytes * 10ull + 524288ull) / 1048576ull;
@@ -499,7 +1106,7 @@ static void store_pack_status_page(char *out, int cap) {
         snprintf(prog, sizeof(prog), "Step 1 of 2: downloading the core store file... %s of %s (%u%%).",
                  gotMb, totalMb, (unsigned) pc);
     }
-    const char *title = failed ? "The Wii U Eshop could not finish the store setup yet" : "The Wii U Eshop is preparing the store";
+    const char *title = failed ? "The Wii U eShop could not finish the store setup yet" : "The Wii U eShop is preparing the store";
     const char *help = failed
         ? "<p>Check that the console is connected to the Internet and that the SD card has at least "
           "100 MB free (about 75 MB for the store and artwork packs).</p>"
@@ -510,7 +1117,7 @@ static void store_pack_status_page(char *out, int cap) {
           "<p>The store opens after its core file is ready. Extra artwork downloads in the background "
           "and the store stays usable meanwhile.</p>";
     snprintf(out, (size_t) cap,
-             "<!doctype html><html><head><meta charset=\"utf-8\"><title>The Wii U Eshop</title></head>"
+             "<!doctype html><html><head><meta charset=\"utf-8\"><title>The Wii U eShop</title></head>"
              "<body style=\"margin:0;padding:48px;background:#f5f5f5;color:#333;font-family:sans-serif\">"
              "<h2 style=\"margin:0 0 16px\">%s</h2>"
              "<div style=\"width:520px;height:18px;background:#ddd;border:1px solid #bbb;margin:0 0 16px\">"
@@ -523,9 +1130,25 @@ static void store_pack_status_page(char *out, int cap) {
 // not know, so the caller can still proxy when a real server is configured.
 static bool web_serve(int c, const char *path, const char *q) {
     __atomic_store_n(&s_lastWebReqMs, (uint32_t) OSTicksToMilliseconds(OSGetTime()), __ATOMIC_SEQ_CST);
+    // Versioned entry path (/ninja/b202/...): relative page URLs resolve under the same prefix,
+    // so map them back to the normal /ninja/ tree. The old /ninja/wood_index.html URL and its
+    // cached page can then never be reused (an old page had <img> tags without src).
+    char vpath[180];
+    if (strncmp(path, "/ninja/b202/", 12) == 0) {
+        snprintf(vpath, sizeof(vpath), "/ninja/%s", path + 12);
+        path = vpath;
+    }
+    if ((web_store_rel(path) != nullptr || strncmp(path, "/ninja/art/", 11) == 0 ||
+         strncmp(path, "/archive-thumbs/", 16) == 0 || strncmp(path, "/title-art/", 11) == 0 ||
+         strcmp(path, "/ninja/wood_index.html") == 0) &&
+        s_httpLog++ < 16) {
+        diag("http: %s", path);
+        launch_marker_mark("http: %s", path);
+    }
     if (strcmp(path, "/catalog.json") == 0) return web_send(c, builtin_catalog(), false);
     // The store's server API, answered here so a page load never waits on a dead host.
     if (strcmp(path, "/__wiiueshop__/hello") == 0) { reply_json(c, "{\"ok\":1}"); return true; }
+    if (strcmp(path, "/__wiiueshop__/art-ready") == 0) { handle_art_ready(c, q); return true; }
     // The page's diagnostics beacon.
     if (strcmp(path, "/__wiiueshop__/event") == 0) { reply_json(c, "{\"ok\":1}"); return true; }
     if (strcmp(path, "/__wiiueshop__/whoami") == 0) { reply_json(c, "{\"ip\":\"127.0.0.1\"}"); return true; }
@@ -536,26 +1159,23 @@ static bool web_serve(int c, const char *path, const char *q) {
         web_send_core(c, "data/videos.json", true);
         return true;
     }
-    if (strncmp(path, "/archive-thumbs/", 16) == 0) {
-        const char *name = path + 16;
-        bool okName = strlen(name) == 68 && strcmp(name + 64, ".jpg") == 0;
-        for (int i = 0; okName && i < 64; i++) okName = hexv(name[i]) >= 0;
-        if (!okName) { reply(c, 404, "text/plain", "not found", 9); return true; }
+    if (strncmp(path, "/archive-thumbs/", 16) == 0 || strncmp(path, "/ninja/art/", 11) == 0) {
         char rel[128];
-        snprintf(rel, sizeof(rel), "archive-thumbs/%s", name);
-        web_send_art(c, rel, true);
+        bool movie = false;
+        if (!art_req_to_rel(path, rel, sizeof(rel), &movie)) {
+            reply(c, 404, "text/plain", "not found", 9);
+            return true;
+        }
+        web_send_art(c, rel, movie);
         return true;
     }
-    // Game artwork: the icon of a built-in catalogue title, from the artwork pack
-    // (art/<title id>.jpg), with the built-in placeholder until it is ready.
-    if (strncmp(path, "/ninja/art/", 11) == 0) {
-        const char *name = path + 11;
-        bool okName = strlen(name) == 20 && strcmp(name + 16, ".jpg") == 0;
-        for (int i = 0; okName && i < 16; i++) okName = hexv(name[i]) >= 0;
-        if (!okName) { reply(c, 404, "text/plain", "not found", 9); return true; }
-        char rel[128];
-        snprintf(rel, sizeof(rel), "art/%s", name);
-        web_send_art(c, rel, false);
+    if (strncmp(path, "/title-art/", 11) == 0) {
+        char name[TITLE_ART_NAME_MAX];
+        if (!web_title_art_name(path, name, sizeof(name))) {
+            reply(c, 404, "text/plain", "not found", 9);
+            return true;
+        }
+        web_send_title_art(c, name);
         return true;
     }
     bool entry_page = strcmp(path, "/ninja/wood_index.html") == 0 || strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0;
@@ -568,19 +1188,18 @@ static bool web_serve(int c, const char *path, const char *q) {
         }
         path = "/ninja/wood_index.html";
     }
-    // The store entry page is replaced in full by a plugin update, so it is
-    // never cached either; its versioned scripts and data files keep their cache.
+    // Embedded assets always come from this plugin build, never from a stale browser
+    // cache (the page, scripts, styles, metadata and catalogue).
     bool store_entry = strcmp(path, "/ninja/store/index.html") == 0;
     int lo = 0, hi = WEB_ASSET_COUNT - 1;
     while (lo <= hi) {   // WEB_ASSETS is sorted by path
         int mid = (lo + hi) / 2;
         int k   = strcmp(path, WEB_ASSETS[mid].path);
-        if (k == 0) return web_send(c, &WEB_ASSETS[mid], !(entry_page || store_entry));
+        if (k == 0) return web_send(c, &WEB_ASSETS[mid], false);
         if (k < 0) hi = mid - 1;
         else lo = mid + 1;
     }
-    if (strncmp(path, "/ninja/store/", 12) == 0) {
-        const char *rel = path + 12;
+    if (const char *rel = web_store_rel(path)) {
         if (!store_pack_rel_ok(rel)) { reply(c, 404, "text/plain", "not found", 9); return true; }
         web_send_core(c, rel, !store_entry);
         return true;
@@ -734,7 +1353,7 @@ static int dl_main(int, const char **) {
     if (dl_canceling()) { dl_close_socket(); dl_fail("cancelled"); return 0; }
 
     char req[400];
-    int rl = snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U Eshop/12 (Wii U)\r\nConnection: close\r\n\r\n",
+    int rl = snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U eShop/12 (Wii U)\r\nConnection: close\r\n\r\n",
                       slash, hostport);
     if (!send_all(s, req, rl)) { dl_close_socket(); dl_fail("send"); return 0; }
 
@@ -871,7 +1490,7 @@ static void handle_dl(int c, const char *q) {
     s_dlGot    = 0;
     s_dlTotal  = (uint32_t) strtoul(qparam(q, "size", tmpRel, sizeof(tmpRel)) ? tmpRel : "0", nullptr, 10);
     s_dlState  = DL_CONNECT;
-    if (!start_thread(&s_dlThread, s_dlStack, sizeof(s_dlStack), (OSThreadEntryPointFn) dl_main, "The Wii U Eshop download")) {
+    if (!start_thread(&s_dlThread, s_dlStack, sizeof(s_dlStack), (OSThreadEntryPointFn) dl_main, "The Wii U eShop download")) {
         dl_fail("thread");
         reply_json(c, "{\"ok\":0,\"err\":\"thread\"}");
         return;
@@ -1199,8 +1818,8 @@ static int mii_post() {
     OSTime t0  = OSGetTime();
     int detail = 0;
     int len    = http_post(REVIEWS_HOST, path, hd, 54, t + off, (int) data, s_grevBuf, sizeof(s_grevBuf) - 1, &detail, grev_keep);
+    if (len > 0) s_grevBuf[len] = 0; // terminate before strstr: the read leaves no NUL
     bool ok    = len > 0 && s_grevBuf[0] == '{' && strstr((const char *) s_grevBuf, "\"ok\":1");
-    if (len > 0) s_grevBuf[len] = 0;
     diag("Mii uploaded: %d (HTTP %d) %s in %d ms", len, detail, ok ? "ok" : len > 0 ? (const char *) s_grevBuf : "-",
          (int) OSTicksToMilliseconds(OSGetTime() - t0));
     if (ok) s_miiSent = true;
@@ -1513,7 +2132,7 @@ void local_server_cache_titles() {
         s_cacheBusy = false;
         return;
     }
-    OSSetThreadName(&s_cacheThread, "The Wii U Eshop titles");
+    OSSetThreadName(&s_cacheThread, "The Wii U eShop titles");
     OSResumeThread(&s_cacheThread);
 }
 
@@ -1604,7 +2223,7 @@ static void space_start() {
         s_spState = 2;
         return;
     }
-    OSSetThreadName(&s_spThread, "The Wii U Eshop space");
+    OSSetThreadName(&s_spThread, "The Wii U eShop space");
     OSResumeThread(&s_spThread);
 }
 
@@ -1765,7 +2384,7 @@ static struct sockaddr_in s_rvUp;
 static bool s_rvOk = false;
 static bool rev_addr(struct sockaddr_in *out) { return cached_addr(&s_rvUp, &s_rvOk, REVIEWS_HOST, out); }
 
-// mode 2: /__global__/ goes to the global The Wii U Eshop
+// mode 2: /__global__/ goes to the global The Wii U eShop
 // site (apps and news for everyone); mode 3: /__rev__/ goes to the reviews server (Mii pictures).
 // The prefix is removed.
 static void proxy(int c, const char *raw, uint8_t *pbuf, int pbufSize, int mode = 0) {
@@ -1994,7 +2613,7 @@ static bool ar_exchange(int c, bool https, const char *path, const char *range, 
         mbedtls_ssl_config_init(&tls->conf);
         mbedtls_ssl_init(&tls->ssl);
         int r = mbedtls_ctr_drbg_seed(&tls->drbg, mbedtls_entropy_func, &tls->ent,
-                                      (const unsigned char *) "The Wii U Eshop", 15);
+                                      (const unsigned char *) "The Wii U eShop", 15);
         if (r == 0) r = mbedtls_ssl_config_defaults(&tls->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
         if (r == 0) {
             mbedtls_ssl_conf_authmode(&tls->conf, MBEDTLS_SSL_VERIFY_NONE);
@@ -2013,7 +2632,7 @@ static bool ar_exchange(int c, bool https, const char *path, const char *range, 
     bool ok = false;
     char req[400];
     int rn = snprintf(req, sizeof(req),
-                      "GET %s HTTP/1.0\r\nHost: " ARCHIVE_HOST "\r\nUser-Agent: The Wii U Eshop\r\n"
+                      "GET %s HTTP/1.0\r\nHost: " ARCHIVE_HOST "\r\nUser-Agent: The Wii U eShop\r\n"
                       "Accept: */*\r\nRange: %s\r\nConnection: close\r\n\r\n", path, range);
     if (rn <= 0 || rn >= (int) sizeof(req) || !ar_write_all(&io, req, rn)) { ar_cleanup(&io, tls); return false; }
     int got = 0, hdrEnd = -1;
@@ -2205,7 +2824,7 @@ static void handle(int c, int w) {
     if (q) *q++ = '\0';
     else q = (char *) "";
 
-    // The default store serves upstream The Wii U Eshop JavaScript, which knows nothing about this
+    // The default store serves upstream The Wii U eShop JavaScript, which knows nothing about this
     // fork's NUS backend. Answer the updater here, before the proxy, so even that page sees
     // the running version instead of a release that would remove /nus/*.
     if (strcmp(path, "/__wiiueshop__/plugin-update") == 0 || strcmp(path, "/__wiiueshop__/plugin-update/") == 0) {
@@ -2224,7 +2843,10 @@ static void handle(int c, int w) {
     static int s_logged = 0;
     if (strncmp(path, "/__plugin__/", 12) == 0) {
         path += 11;
-        if (s_logged++ < 12) diag("plugin: %s", path);
+        if (s_logged++ < 12) {
+            diag("plugin: %s", path);
+            launch_marker_mark("plugin: %s", path);
+        }
     }
     else if (strncmp(path, "/__global__/", 12) == 0) {
         // The built-in store has no global site to ask: empty data keeps the page loading fast.
@@ -2248,6 +2870,12 @@ static void handle(int c, int w) {
         uint32_t alen = 0;
         const uint8_t *img = assets_find(path, &alen);
         if (img) { reply_cached_asset(c, "image/png", img, (int) alen); return; }
+        if (strncmp(path, "/title-art/", 11) == 0) {
+            char name[TITLE_ART_NAME_MAX];
+            if (!web_title_art_name(path, name, sizeof(name))) { reply(c, 404, "text/plain", "not found", 9); return; }
+            web_send_title_art(c, name);
+            return;
+        }
         if (g_cfg.builtin) {
             // The store ships inside this plugin: page, catalogue and store API answer here.
             // The entry page itself is never cached, so an update is picked up next launch.
@@ -2297,6 +2925,7 @@ static void handle(int c, int w) {
 // the eShop instance it belongs to and a heartbeat; the Wii U Menu bumps the instance when the
 // eShop closes, which marks every older thread and socket as dead without touching them.
 // ---------------------------------------------------------------------------
+static const int PROXY_PORTS[] = {80, 8080, 8081, 8082, 8083};
 volatile uint32_t g_es_instance = 1;          // bumped by the Wii U Menu each time an applet closes
 static int s_lsock = -1;                      // listening socket of the current server
 static uint32_t s_lsockInst = 0;              // instance that opened it (its number means nothing elsewhere)
@@ -2308,6 +2937,7 @@ static volatile uint32_t s_wInst[NSLOTS];     // instance each worker was starte
 static volatile OSTime s_wBeat[NSLOTS];       // last sign of life
 static volatile bool s_wLive[NSLOTS];         // set while the worker runs (stays set if it is killed)
 static volatile int s_healing = 0;
+static OSThread s_artDlThread __attribute__((aligned(16)));
 
 #define BEAT_DEAD_MS 20000 // a worker of this instance silent this long is gone (it beats every 0.5 s while waiting)
 
@@ -2424,11 +3054,16 @@ bool local_server_alive() {
 }
 
 int local_server_port() { return s_port > 0 ? s_port : 80; }
+bool local_server_port_known(int port) {
+    for (int p : PROXY_PORTS) if (p == port) return true;
+    return false;
+}
 
 // The plugin's own threads must not trigger launch handling from the hooks.
 bool local_server_own_thread() {
+    if (launch_marker_own_thread()) return true;
     OSThread *t = OSGetCurrentThread();
-    if (t == &s_dlThread || t == &s_srvThread || t == &s_spThread) return true;
+    if (t == &s_dlThread || t == &s_srvThread || t == &s_spThread || t == &s_artDlThread || t == &s_titleThread) return true;
     if (nus_api_own_thread()) return true;
     return my_slot() >= 0;
 }
@@ -2457,7 +3092,7 @@ static void start_workers(int ls) {
         memset(&s_wThread[slot], 0, sizeof(s_wThread[slot]));
         if (OSCreateThread(&s_wThread[slot], (OSThreadEntryPointFn) worker_main, slot | (gen << 8), nullptr, s_wStack[slot] + sizeof(s_wStack[slot]),
                            sizeof(s_wStack[slot]), 12, (OSThreadAttributes) (OS_THREAD_ATTRIB_AFFINITY_ANY | OS_THREAD_ATTRIB_DETACHED))) {
-            OSSetThreadName(&s_wThread[slot], "The Wii U Eshop worker");
+            OSSetThreadName(&s_wThread[slot], "The Wii U eShop worker");
             s_wInst[slot] = g_es_instance;
             s_wBeat[slot] = OSGetTime();
             s_wLive[slot] = true; // counts as running from now on (the thread sets it again)
@@ -2498,7 +3133,6 @@ static int srv_main(int, const char **) {
 // stays "in use" for a while (old connections in TIME_WAIT), and moving to another port changed
 // the page URL, which broke every launch that was not detected exactly. The sockets of a closed
 // eShop are gone with its process, so reusing the port is safe.
-static const int PROXY_PORTS[] = {80, 8080, 8081, 8082, 8083};
 
 // Closes the listening socket, only if this eShop instance opened it (in a new process that
 // number may belong to one of the eShop's own sockets).
@@ -2569,7 +3203,6 @@ int local_server_open_proxy(bool enable) { return open_proxy_ports(enable, 0); }
 // SD writes so browsing stays responsive. When the pack is verified and its marker is written,
 // the same local server starts serving artwork from it immediately.
 // ---------------------------------------------------------------------------
-static OSThread s_artDlThread __attribute__((aligned(16)));
 static uint8_t s_artDlStack[0x8000] __attribute__((aligned(16)));
 static uint8_t s_artShaBuf[8192] __attribute__((aligned(0x40)));
 static volatile bool s_artDlStarted = false;
@@ -2637,6 +3270,7 @@ static bool art_write_marker_locked() {
 static bool art_finalize_locked() {
     if (!store_sd_ensure_locked()) return false;
     if (!sd_rename(s_storeSd, STORE_ART_PART_REL, STORE_ART_PACK_REL)) return false;
+    art_part_reset_locked(); // the part is now the final pack
     if (!art_write_marker_locked()) return false;
     s_artState = 0; // the server validates the new pack on the first artwork request
     return true;
@@ -2705,6 +3339,8 @@ static bool art_validate_rel(const char *rel) {
 struct ArtSinkCtx {
     FSFileHandle h;
     bool open;
+    uint32_t sinceYield;
+    uint32_t sinceFlush;
 };
 
 static bool art_sink_open(void *ctx, uint32_t resumeFrom, bool append) {
@@ -2726,6 +3362,14 @@ static bool art_sink_open(void *ctx, uint32_t resumeFrom, bool append) {
     if (ok) {
         s->h = h;
         s->open = true;
+        // The part was just created or cut at resumeFrom: revalidate its header/index and
+        // verify served chunks again from this stream.
+        s_artPartState = 0;
+        s_artPartBadSize = 0;
+        memset(s_artPartChunkOk, 0, sizeof(s_artPartChunkOk));
+        if (!append) __atomic_store_n(&s_artPartReadyBytes, 0, __ATOMIC_SEQ_CST);
+        uint32_t ep = __atomic_load_n(&s_artPartEpoch, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&s_artPartEpoch, ep + 1u, __ATOMIC_SEQ_CST);
     }
     OSUnlockMutex(&s_storeMutex);
     return ok;
@@ -2743,15 +3387,29 @@ static bool art_sink_write(void *ctx, const uint8_t *data, uint32_t len) {
             memcpy(s_storeSd.buf, data, chunk);
             ok = sd_write_chunk(s_storeSd, s->h, s_storeSd.buf, chunk);
         }
+        if (ok) {
+            // Flush about once per MiB so a second read handle sees the new data and file size
+            // while this write handle stays open (partial artwork serving).
+            s->sinceFlush += chunk;
+            if (s->sinceFlush >= 1048576u) {
+                s->sinceFlush = 0;
+                sd_flush(s_storeSd, s->h);
+            }
+        }
         OSUnlockMutex(&s_storeMutex);
         if (!ok) return false;
         data += chunk;
         len -= chunk;
-        // Foreground page is loading assets: give each of its SD reads priority by slowing
-        // our background writes for a short while.
-        uint32_t last = __atomic_load_n(&s_lastWebReqMs, __ATOMIC_SEQ_CST);
-        uint32_t now = (uint32_t) OSTicksToMilliseconds(OSGetTime());
-        if ((uint32_t) (now - last) < 300u) OSSleepTicks(OSMillisecondsToTicks(15));
+        // Give a foreground page request priority: yield once per 64 KiB written while store
+        // requests are recent. The old per-8-KiB 15 ms sleep capped the download near
+        // 0.5 MB/s during browsing; this keeps the delay visible but small.
+        s->sinceYield += chunk;
+        if (s->sinceYield >= 65536u) {
+            s->sinceYield = 0;
+            uint32_t last = __atomic_load_n(&s_lastWebReqMs, __ATOMIC_SEQ_CST);
+            uint32_t now = (uint32_t) OSTicksToMilliseconds(OSGetTime());
+            if ((uint32_t) (now - last) < 100u) OSSleepTicks(OSMillisecondsToTicks(5));
+        }
     }
     return true;
 }
@@ -2766,13 +3424,19 @@ static bool art_sink_finish(void *ctx) {
     return ok;
 }
 
-static void art_progress_cb(uint32_t got, void *) { store_pack_eshop_art_download(got); }
+static void art_progress_cb(uint32_t got, void *) {
+    __atomic_store_n(&s_artPartReadyBytes, got, __ATOMIC_SEQ_CST);
+    store_pack_eshop_art_download(got);
+}
 
 static int art_dl_main(int, const char **) {
     // Let the store page and its first assets load before using the SD card or network.
-    for (int i = 0; i < 30 && art_dl_keep(); i++) OSSleepTicks(OSMillisecondsToTicks(100));
+    for (int i = 0; i < 10 && art_dl_keep(); i++) OSSleepTicks(OSMillisecondsToTicks(100));
     unsigned tries = 0;
     while (art_dl_keep()) {
+        OSLockMutex(&s_storeMutex);
+        art_part_reset_locked();
+        OSUnlockMutex(&s_storeMutex);
         if (store_pack_art_ready()) break;
         bool readyMark = false;
         OSLockMutex(&s_storeMutex);
@@ -2794,6 +3458,7 @@ static int art_dl_main(int, const char **) {
         }
         if (sdOk && havePart && partSz > STORE_ART_SIZE) {
             sd_remove(s_storeSd, STORE_ART_PART_REL);
+            art_part_reset_locked();
             havePart = false;
             partSz = 0;
         }
@@ -2860,6 +3525,7 @@ static int art_dl_main(int, const char **) {
                 diag("store-pack: eShop artwork part SHA-256 mismatch; removing it");
                 OSLockMutex(&s_storeMutex);
                 if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+                art_part_reset_locked();
                 OSUnlockMutex(&s_storeMutex);
                 tries++;
                 art_cooldown(10000);
@@ -2903,19 +3569,25 @@ static int art_dl_main(int, const char **) {
                 if (rr < 0 || resume > partSz) {
                     OSLockMutex(&s_storeMutex);
                     if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+                    art_part_reset_locked();
                     OSUnlockMutex(&s_storeMutex);
                     resume = 0;
                 }
             } else {
                 OSLockMutex(&s_storeMutex);
                 if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+                art_part_reset_locked();
                 OSUnlockMutex(&s_storeMutex);
             }
         }
         if (!art_dl_keep()) break;
 
+        OSLockMutex(&s_storeMutex);
+        memset(s_artPartChunkOk, 0, sizeof(s_artPartChunkOk));
+        __atomic_store_n(&s_artPartReadyBytes, resume, __ATOMIC_SEQ_CST);
+        OSUnlockMutex(&s_storeMutex);
         store_pack_eshop_art_download(resume);
-        ArtSinkCtx sink{0, false};
+        ArtSinkCtx sink{0, false, 0, 0};
         HttpsFileSink hs{&sink, art_sink_open, art_sink_write, art_sink_finish};
         int status = 0, detail = 0;
         int r = https_download_file_sink(STORE_PACK_HOST, STORE_ART_PATH, resume, STORE_ART_SIZE, art_dl_keep,
@@ -2930,6 +3602,7 @@ static int art_dl_main(int, const char **) {
             if (resume > 0 && (status == 416 || r == HTTPS_FILE_TOO_BIG)) {
                 OSLockMutex(&s_storeMutex);
                 if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+                art_part_reset_locked();
                 OSUnlockMutex(&s_storeMutex);
             }
             diag("store-pack: eShop artwork download failed (%d, HTTP %d, detail %d)", r, status, detail);
@@ -2965,6 +3638,7 @@ static int art_dl_main(int, const char **) {
             diag("store-pack: eShop artwork SHA-256 mismatch");
             OSLockMutex(&s_storeMutex);
             if (s_storeOpen) sd_remove(s_storeSd, STORE_ART_PART_REL);
+            art_part_reset_locked();
             OSUnlockMutex(&s_storeMutex);
             tries++;
             art_cooldown(15000);
@@ -3006,13 +3680,14 @@ static void maybe_start_art_download() {
         diag("store-pack: cannot start the eShop artwork downloader");
         return;
     }
-    OSSetThreadName(&s_artDlThread, "The Wii U Eshop artwork");
+    OSSetThreadName(&s_artDlThread, "The Wii U eShop artwork");
     s_artDlStarted = true;
     OSResumeThread(&s_artDlThread);
     diag("store-pack: eShop artwork downloader started");
 }
 
 void local_server_start() {
+    launch_marker_mark("server: start (instance %u)", (unsigned) g_es_instance);
     OSInitMutex(&s_apiMutex);
     OSInitMutex(&s_upMutex);
     OSInitMutex(&s_webMutex);
@@ -3022,15 +3697,21 @@ void local_server_start() {
         s_storeMutexInit = true;
         s_storeOpen = false;
         s_coreState = s_artState = 0;
+        s_artPartState = 0;
+        memset(s_artPartChunkOk, 0, sizeof(s_artPartChunkOk));
+        __atomic_store_n(&s_artPartReadyBytes, 0, __ATOMIC_SEQ_CST);
         s_phIconLen = s_phMovieLen = 0;
+        title_reset_state();
+        __atomic_store_n(&s_titleInst, g_es_instance, __ATOMIC_RELEASE);
     }
     if (g_cfg.logging && WEB_MAX_RAW > WEB_BUF_SIZE)
-        OSReport("[The Wii U Eshop] built-in store asset %u bytes > %u buffer\n", (unsigned) WEB_MAX_RAW,
+        OSReport("[The Wii U eShop] built-in store asset %u bytes > %u buffer\n", (unsigned) WEB_MAX_RAW,
                  (unsigned) WEB_BUF_SIZE);
     s_upOk = s_glOk = false; // the network may have changed since the last launch
     s_proxied = 0;
     socket_lib_init(); // already done by the applet; harmless
     s_requests = 0;
+    s_httpLog = s_packLog = s_packFailLog = 0;
     s_closing  = false;
     diag("account: slot=%u pid=%u mii=%u name=%s user=%s", (unsigned) s_slot, (unsigned) s_pid, (unsigned) s_miiLen,
          s_miiName, s_user);
@@ -3042,7 +3723,7 @@ void local_server_start() {
         return;
     }
     if (free_set() < 0) { g_srv_state = -4; diag("server: threads are busy"); return; }
-    if (!start_thread(&s_srvThread, s_srvStack, sizeof(s_srvStack), (OSThreadEntryPointFn) srv_main, "The Wii U Eshop server")) {
+    if (!start_thread(&s_srvThread, s_srvStack, sizeof(s_srvStack), (OSThreadEntryPointFn) srv_main, "The Wii U eShop server")) {
         g_srv_state = -3;
         diag("server: OSCreateThread failed");
     } else {
@@ -3053,20 +3734,24 @@ void local_server_start() {
 // The browser is connecting to our address but no server of this instance is running (the start
 // was missed, or the server died): start one right now on that port.
 void local_server_heal(int port) {
-    if (s_closing || !g_cfg.enabled || !g_cfg.proxy) return;
+    if (!g_cfg.enabled || !g_cfg.proxy) return;
     if (__atomic_exchange_n(&s_healing, 1, __ATOMIC_SEQ_CST)) { // another thread is doing it
         for (int i = 0; s_healing && i < 60; i++) OSSleepTicks(OSMillisecondsToTicks(25));
         return;
     }
     if (!local_server_alive()) {
+        launch_marker_mark("server: heal requested for port %d with no server", port);
         diag("server: page connected to 127.0.0.1:%d with no server; starting now", port);
-        if (open_proxy_ports(true, port) > 0) local_server_start();
+        bool opened = open_proxy_ports(true, port) > 0;
+        if (opened) local_server_start();
+        launch_marker_mark("server: heal opened=%d alive=%d", opened ? 1 : 0, local_server_alive() ? 1 : 0);
     }
     __atomic_store_n(&s_healing, 0, __ATOMIC_SEQ_CST);
 }
 
 // The eShop is shutting down its sockets (socket_lib_finish): stop before the library goes away.
 void local_server_closing() {
+    launch_marker_mark("server: closing (stop threads/sockets)");
     s_closing   = true;
     s_gen       = s_gen + 1;
     g_srv_state = 0;
@@ -3078,12 +3763,16 @@ void local_server_closing() {
 // The eShop came back from socket_lib_finish (it initialises the library again).
 void local_server_reopened() {
     s_closing = false;
+    if (title_queue_len() > 0) title_start_thread();
     maybe_start_art_download();
 }
 
 // Wii U Menu: the applet closed. Its threads and sockets died with its process; forget them.
 void local_server_on_applet_closed() {
     s_grevBusy = 0;
+    s_fxBusy = 0;
+    s_fxInst = 0;
+    s_fxValid = 0;
     g_es_instance = g_es_instance + 1;
     s_lsock     = -1;
     s_proxy     = false;
@@ -3101,9 +3790,13 @@ void local_server_on_applet_closed() {
     s_storeMutexInit = false;
     s_storeOpen = false;
     s_coreState = s_artState = 0;
+    s_artPartState = 0;
+    memset(s_artPartChunkOk, 0, sizeof(s_artPartChunkOk));
+    __atomic_store_n(&s_artPartReadyBytes, 0, __ATOMIC_SEQ_CST);
     s_phIconLen = s_phMovieLen = 0;
     s_artDlStarted = false;
     s_artDlInst = 0;
+    title_reset_state();
     nus_api_forget();
 }
 

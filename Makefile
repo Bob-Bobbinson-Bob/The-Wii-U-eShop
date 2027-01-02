@@ -1,5 +1,5 @@
 #-------------------------------------------------------------------------------
-# The Wii U Eshop plugin (WSL: wsl -d Ubuntu -- bash scripts/build-wsl.sh)
+# The Wii U eShop plugin (WSL: wsl -d Ubuntu -- bash scripts/build-wsl.sh)
 #-------------------------------------------------------------------------------
 .SUFFIXES:
 

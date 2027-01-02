@@ -1,6 +1,6 @@
 # NUS downloads in your catalogue
 
-The Wii U Eshop can hand a catalogue entry to the integrated NUSspli backend and download/install it from
+The Wii U eShop can hand a catalogue entry to the integrated NUSspli backend and download/install it from
 the Nintendo Update Server (NUS). This page is the usage guide; the internals are in
 [NUSSPLI_INTEGRATION.md](NUSSPLI_INTEGRATION.md).
 
@@ -48,6 +48,7 @@ python3 tools/build_nus_art.py                  # data/nus_art/*.jpg
 python3 tools/gen_web_assets.py                 # src/web_assets.cpp + shop/ninja/store/art/
 python3 tools/pack_store.py                     # core + artwork packs + src/store_pack_data.h
 tools/web_probe/check.sh                        # page bytes, catalogues and every icon
+node tools/art_probe/check.js                   # progressive refresh for icons, covers, posters and dynamic art
 tools/pack_probe/check.sh                       # both packs, lookup, corruption and resume
 python3 tools/pack_store.py --check             # packs and header match the store files
 ```
@@ -105,7 +106,7 @@ enough to try the path:
 ## 1. Add an entry
 
 A catalogue entry becomes NUS-driven when its `download` block has `"dest": "nus"` and a
-`title_id`. Everything else works like any other The Wii U Eshop entry (artwork, texts, categories, price).
+`title_id`. Everything else works like any other The Wii U eShop entry (artwork, texts, categories, price).
 
 ```json
 {
@@ -185,7 +186,7 @@ ticket generation) could be read:
 
 ## 4. Requirements
 
-- Aroma + Mocha (The Wii U Eshop already requires them): MCP installation and `Mocha_ReadOTP` come from there.
+- Aroma + Mocha (The Wii U eShop already requires them): MCP installation and `Mocha_ReadOTP` come from there.
 - An SD card for the staging folder (`sd:/install/nus-<tid>-v<ver>/`, removed after a successful
   install unless the entry sets `keep`).
 - Free space on the target: the backend asks for the content size + 16 MB and refuses cleanly

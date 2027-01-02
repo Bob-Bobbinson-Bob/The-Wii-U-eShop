@@ -12,6 +12,7 @@
 
 #include "config.h"
 #include "local_server.h"
+#include "launch_marker.h"
 #include "sdfs.h"
 
 #include <wups.h>
@@ -32,6 +33,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+
+// Defined in main.cpp: early launch setup for the eShop process (URL rewrite + local server).
+void eshop_launch_probe(const char *trigger);
 
 namespace {
 
@@ -906,7 +910,7 @@ void homeSdWriteNow() {
         __atomic_store_n(&s_homeLogDisabled, 0u, __ATOMIC_RELEASE);
         size_t used = 0;
         const uint32_t written = __atomic_load_n(&s_homeTraceWritten, __ATOMIC_ACQUIRE);
-        homeAppendText(s_homeLogText, sizeof(s_homeLogText), &used, "The Wii U Eshop v1.0.0 HOME Menu direct log\n");
+        homeAppendText(s_homeLogText, sizeof(s_homeLogText), &used, "The Wii U eShop v1.0.0 HOME Menu direct log\n");
         homeAppendText(s_homeLogText, sizeof(s_homeLogText), &used,
                        "upid=%u title=%016llX enabled=%u account_compat=%u active=%u sd_attempts=%u\n",
                        static_cast<unsigned>(OSGetUPID()), static_cast<unsigned long long>(OSGetTitleID()),
@@ -1848,11 +1852,13 @@ void account_compat_flush_home_trace() {
  * returns zero/invalid, return the console clock in the same unit and format.
  */
 DECL_FUNCTION(int32_t, ACPGetNetworkTime, uint32_t *timestamp64, uint32_t *validFlag) {
+    launch_marker_mark("hook ACPGetNetworkTime entered");
     if (timestamp64 == nullptr || validFlag == nullptr) {
         return real_ACPGetNetworkTime(timestamp64, validFlag);
     }
 
     const int32_t result = real_ACPGetNetworkTime(timestamp64, validFlag);
+    eshop_launch_probe("network time");
 
     if (!active()) return result;
 

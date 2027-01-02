@@ -122,7 +122,7 @@ static bool fetch_rev(char *out, size_t cap) {
     int got = 0;
     if (wait_sock(s, false, 5000)) {
         char req[160];
-        int n = snprintf(req, sizeof(req), "GET /global.json HTTP/1.0\r\nHost: " GLOBAL_HOST "\r\nUser-Agent: The Wii U Eshop\r\nConnection: close\r\n\r\n");
+        int n = snprintf(req, sizeof(req), "GET /global.json HTTP/1.0\r\nHost: " GLOBAL_HOST "\r\nUser-Agent: The Wii U eShop\r\nConnection: close\r\n\r\n");
         if (RPLWRAP(send)(s, req, n, 0) == n) {
             while (got < (int) sizeof(buf) - 1 && wait_sock(s, true, 6000)) {
                 int r = RPLWRAP(recv)(s, buf + got, sizeof(buf) - 1 - got, 0);
@@ -192,7 +192,7 @@ void news_watch_start() {
         s_run = false;
         return;
     }
-    OSSetThreadName(&s_thread, "The Wii U Eshop news");
+    OSSetThreadName(&s_thread, "The Wii U eShop news");
     OSResumeThread(&s_thread);
     s_started = true;
 }

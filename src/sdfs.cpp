@@ -67,17 +67,25 @@ void sd_path(SdSession &s, const char *rel, char *out, int outSize) {
 }
 
 int sd_read_small(SdSession &s, const char *rel, char *buf, int max) {
+    if (max <= 0) return -1;
     char p[256];
     sd_path(s, rel, p, sizeof(p));
     FSFileHandle h;
     if (FSOpenFile(&s.cli, &s.blk, p, "r", &h, FS_ERROR_FLAG_ALL) != FS_STATUS_OK) return -1;
     int want = max - 1 < (int) sizeof(s.buf) ? max - 1 : (int) sizeof(s.buf);
-    FSStatus n = FSReadFile(&s.cli, &s.blk, s.buf, 1, want, h, 0, FS_ERROR_FLAG_ALL);
+    int total = 0;
+    // Read until the buffer is full or the file ends: one FSReadFile call may return less
+    // than the requested length, and a quiet short read truncated markers and INI files.
+    while (total < want) {
+        FSStatus n = FSReadFile(&s.cli, &s.blk, s.buf, 1, want - total, h, 0, FS_ERROR_FLAG_ALL);
+        if (n < 0) { FSCloseFile(&s.cli, &s.blk, h, FS_ERROR_FLAG_ALL); return -1; }
+        if (n == 0) break;
+        memcpy(buf + total, s.buf, n);
+        total += n;
+    }
     FSCloseFile(&s.cli, &s.blk, h, FS_ERROR_FLAG_ALL);
-    if (n < 0) return -1;
-    memcpy(buf, s.buf, n);
-    buf[n] = '\0';
-    return n;
+    buf[total] = '\0';
+    return total;
 }
 
 bool sd_write_small(SdSession &s, const char *rel, const char *data, int len) {
@@ -88,6 +96,36 @@ bool sd_write_small(SdSession &s, const char *rel, const char *data, int len) {
     if (FSOpenFile(&s.cli, &s.blk, p, "w", &h, FS_ERROR_FLAG_ALL) != FS_STATUS_OK) return false;
     memcpy(s.buf, data, len);
     FSStatus n = FSWriteFile(&s.cli, &s.blk, s.buf, 1, len, h, 0, FS_ERROR_FLAG_ALL);
+    FSCloseFile(&s.cli, &s.blk, h, FS_ERROR_FLAG_ALL);
+    return n == len;
+}
+
+bool sd_append_small(SdSession &s, const char *rel, const char *data, int len) {
+    if (len < 0 || len > (int) sizeof(s.buf)) return false;
+    if (len == 0) return true;
+    char p[256];
+    sd_path(s, rel, p, sizeof(p));
+    FSFileHandle h;
+    uint32_t startPos = 0;
+    if (FSOpenFile(&s.cli, &s.blk, p, "r+", &h, FS_ERROR_FLAG_ALL) == FS_STATUS_OK) {
+        FSStat st;
+        if (FSGetStatFile(&s.cli, &s.blk, h, &st, FS_ERROR_FLAG_ALL) != FS_STATUS_OK ||
+            FSSetPosFile(&s.cli, &s.blk, h, st.size, FS_ERROR_FLAG_ALL) != FS_STATUS_OK) {
+            FSCloseFile(&s.cli, &s.blk, h, FS_ERROR_FLAG_ALL);
+            return false;
+        }
+        startPos = st.size;
+    } else if (FSOpenFile(&s.cli, &s.blk, p, "w", &h, FS_ERROR_FLAG_ALL) != FS_STATUS_OK) {
+        return false;
+    }
+    memcpy(s.buf, data, (size_t) len);
+    FSStatus n = FSWriteFile(&s.cli, &s.blk, s.buf, 1, len, h, 0, FS_ERROR_FLAG_ALL);
+    if (n != len) {
+        // Roll back a partial write so a retry of the same line does not leave a torn copy.
+        FSSetPosFile(&s.cli, &s.blk, h, startPos, FS_ERROR_FLAG_ALL);
+        FSTruncateFile(&s.cli, &s.blk, h, FS_ERROR_FLAG_ALL);
+    }
+    FSFlushFile(&s.cli, &s.blk, h, FS_ERROR_FLAG_ALL);
     FSCloseFile(&s.cli, &s.blk, h, FS_ERROR_FLAG_ALL);
     return n == len;
 }

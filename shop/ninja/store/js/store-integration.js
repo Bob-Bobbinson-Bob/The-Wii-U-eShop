@@ -1,11 +1,11 @@
 /*
- * Connects the original Nintendo eShop SPA to The Wii U Eshop host page.
+ * Connects the original Nintendo eShop SPA to The Wii U eShop host page.
  *
  * The SPA keeps its own rendering, navigation and templates. This layer only:
- *   - replaces the title/shelf purchase buttons with The Wii U Eshop's existing
+ *   - replaces the title/shelf purchase buttons with The Wii U eShop's existing
  *     "Send to Download Management" action (and the optional SD-only action),
- *   - sends menu links that belong to The Wii U Eshop (My Menu, Add Funds, Download Code)
- *     to the host app, so every existing The Wii U Eshop feature stays reachable,
+ *   - sends menu links that belong to The Wii U eShop (My Menu, Add Funds, Download Code)
+ *     to the host app, so every existing The Wii U eShop feature stays reachable,
  *   - blocks links to pages that are not part of this integration.
  * Download Management, NUS, queues and installation stay in the host app.
  */
@@ -190,6 +190,213 @@
     if (icon && img.src.indexOf(icon) === -1) img.src = icon;
   }
 
+  // ---- Progressive artwork refresh for the original storefront (console only) ----
+  // The main page (eshop.js) has the full artwork watcher. This small copy also covers the
+  // legacy /ninja/store/index.html page, whose icons come from /ninja/art/ via store-adapter.
+  var ART_BUSY = false, ART_TIMER = null, ART_FULL = false, ART_DONE = false;
+  var ART_DELAY = 2000, ART_CURSOR = 0, ART_SEQ = 0, ART_READY = {}, ART_EPOCH = null;
+  var ART_SEL = 'img[src], img[data-src], video[poster], [style*="/ninja/art/"], [style*="/archive-thumbs/"], [style*="/title-art/"]';
+  function artBasePath(u) {
+    u = String(u || "");
+    if (u.indexOf("//") === 0) {
+      var sl = u.indexOf("/", 2);
+      u = sl < 0 ? "" : u.substring(sl);
+    } else if (u.indexOf("://") > 0) {
+      var slash = u.indexOf("/", u.indexOf("://") + 3);
+      if (slash < 0) return "";
+      u = u.substring(slash);
+    }
+    var q = u.indexOf("?"); if (q >= 0) u = u.substring(0, q);
+    var h = u.indexOf("#"); if (h >= 0) u = u.substring(0, h);
+    if (u.indexOf("/ninja/art/") === 0) return /^\/ninja\/art\/[0-9a-fA-F]{16}\.jpg$/.test(u) ? u.toLowerCase() : "";
+    if (u.indexOf("/archive-thumbs/") === 0) return /^\/archive-thumbs\/[0-9a-fA-F]{64}\.jpg$/.test(u) ? u.toLowerCase() : "";
+    if (u.indexOf("/title-art/") === 0) return /^\/title-art\/[0-9a-fA-F]{64}\.(?:jpg|png)$/.test(u) ? u.toLowerCase() : "";
+    return "";
+  }
+  function artElBase(el) {
+    var tag = el.tagName ? el.tagName.toUpperCase() : "";
+    var p = el.getAttribute ? el.getAttribute("data-art-path") : "";
+    if (p) return artBasePath(p);
+    if (tag === "IMG") {
+      var b = artBasePath(el.getAttribute("src") || "");
+      if (b) return b;
+    } else if (tag === "VIDEO") {
+      var bp = artBasePath(el.getAttribute("poster") || "");
+      if (bp) return bp;
+    }
+    if (el.getAttribute) {
+      var bd = artBasePath(el.getAttribute("data-src") || "");
+      if (bd) return bd;
+    }
+    var bg = el.style ? el.style.backgroundImage : "";
+    if (bg) {
+      var m = /url\(['"]?([^'")]+)['"]?\)/i.exec(bg);
+      if (m) return artBasePath(m[1]);
+    }
+    return "";
+  }
+  function artSetEl(el, base) {
+    var tag = el.tagName ? el.tagName.toUpperCase() : "";
+    var src = base + "?a=" + (++ART_SEQ);
+    if (tag === "IMG") {
+      if (el.getAttribute("data-src") != null) el.setAttribute("data-src", src);
+      el.setAttribute("src", src);
+    } else if (tag === "VIDEO") {
+      el.setAttribute("poster", src);
+    } else {
+      if (el.getAttribute("data-src") != null) el.setAttribute("data-src", src);
+      el.style.backgroundImage = "url('" + src.replace(/'/g, "%27") + "')";
+    }
+    el.setAttribute("data-art-path", base);
+    el.setAttribute("data-art-ok", "1");
+    el.removeAttribute("data-art-pending");
+  }
+  function artSchedule(ms) {
+    if (ART_DONE || ART_TIMER) return;
+    ART_TIMER = setTimeout(function () {
+      ART_TIMER = null;
+      if (ART_BUSY) { artSchedule(80); return; }
+      artScan();
+    }, ms == null ? ART_DELAY : ms);
+  }
+  function artTitlePending() {
+    if (!document.querySelectorAll) return false;
+    var els = document.querySelectorAll("[data-art-path], " + ART_SEL);
+    for (var i = 0; i < els.length; i++) {
+      if (els[i].getAttribute("data-art-ok") === "1") continue;
+      var b = artElBase(els[i]);
+      if (b && b.indexOf("/title-art/") === 0) return true;
+    }
+    return false;
+  }
+  function artKick() {
+    if (ART_DONE) {
+      if (!artTitlePending()) return;
+      ART_DONE = false;
+    }
+    if (ART_TIMER) { clearTimeout(ART_TIMER); ART_TIMER = null; }
+    artSchedule(50);
+  }
+  function artHasArtNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    try {
+      if (artElBase(node)) return true;
+      if (node.querySelectorAll) {
+        var list = node.querySelectorAll(ART_SEL);
+        for (var i = 0; i < list.length; i++) if (artElBase(list[i])) return true;
+      }
+    } catch (e) { return true; }
+    return false;
+  }
+  function artScan() {
+    if (ART_DONE) {
+      if (!artTitlePending()) return;
+      ART_DONE = false;
+    }
+    if (ART_BUSY || !document.querySelectorAll) return;
+    if (ART_TIMER) { clearTimeout(ART_TIMER); ART_TIMER = null; }
+    var els = document.querySelectorAll("[data-art-path], " + ART_SEL);
+    var map = {}, paths = [], i;
+    for (i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el.getAttribute("data-art-ok") === "1") continue;
+      var base = artElBase(el);
+      if (!base) continue;
+      if (!el.getAttribute("data-art-path")) el.setAttribute("data-art-path", base);
+      el.setAttribute("data-art-pending", "1");
+      if (!map[base]) { map[base] = []; paths.push(base); }
+      map[base].push(el);
+    }
+    if (!paths.length) {
+      if (ART_FULL) ART_DONE = true;
+      else artSchedule(8000);
+      return;
+    }
+    var start = paths.length > 16 ? ART_CURSOR % paths.length : 0;
+    var limit = paths.length < 16 ? paths.length : 16;
+    var batch = [], k;
+    for (k = 0; k < limit; k++) batch.push(paths[(start + k) % paths.length]);
+    if (paths.length > 16) ART_CURSOR = (start + limit) % paths.length;
+    var x = new XMLHttpRequest(), done = false;
+    ART_BUSY = true;
+    function finish(refreshed) {
+      ART_BUSY = false;
+      ART_DELAY = (ART_FULL || refreshed) ? 2000 : Math.min(ART_DELAY + 2000, 8000);
+      if (ART_FULL) {
+        if (document.querySelector && document.querySelector("[data-art-pending]"))
+          artSchedule(artTitlePending() ? 2000 : 80);
+        else ART_DONE = true;
+        return;
+      }
+      if (document.querySelector && document.querySelector("[data-art-pending]")) artSchedule();
+    }
+    var t = setTimeout(function () { if (!done) { done = true; finish(false); } }, 4000);
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4 || done) return;
+      done = true; clearTimeout(t);
+      if (x.status !== 200) { finish(false); return; }
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { finish(false); return; }
+      if (!j) { finish(false); return; }
+      if (j.full) ART_FULL = true;
+      var ep = j.e == null ? null : String(j.e), epochChanged = false;
+      if (ep !== null) {
+        if (ART_EPOCH !== null && ART_EPOCH !== ep) { ART_READY = {}; epochChanged = true; }
+        ART_EPOCH = ep;
+      }
+      var r = String(j.r || ""), refreshed = false;
+      for (k = 0; k < batch.length; k++) {
+        if (r.charAt(k) !== "1") {
+          delete ART_READY[batch[k]];
+          var failed = r.charAt(k) === "2";
+          var isTitle = batch[k].indexOf("/title-art/") === 0;
+          if (failed || (ART_FULL && !isTitle)) {
+            var miss = map[batch[k]];
+            if (miss) for (var z = 0; z < miss.length; z++) {
+              miss[z].removeAttribute("data-art-pending");
+              miss[z].setAttribute("data-art-ok", "1");
+            }
+          }
+          continue;
+        }
+        refreshed = true;
+        var cached = !!ART_READY[batch[k]] && !epochChanged;
+        ART_READY[batch[k]] = 1;
+        var list = map[batch[k]];
+        if (!list) continue;
+        for (var m = 0; m < list.length; m++) {
+          if (list[m].parentNode == null) continue;
+          if (cached) {
+            list[m].setAttribute("data-art-ok", "1");
+            list[m].removeAttribute("data-art-pending");
+          } else artSetEl(list[m], batch[k]);
+        }
+      }
+      finish(refreshed);
+    };
+    try { x.open("GET", "/__wiiueshop__/art-ready?p=" + batch.join(",") + "&t=" + new Date().getTime(), true); x.send(null); }
+    catch (e) { clearTimeout(t); finish(false); }
+  }
+  function startArt() {
+    // The partial pack and its local endpoint exist only on the console.
+    if (!(window.wiiu || window.wiiuBrowser)) return;
+    var MO = window.MutationObserver || window.WebKitMutationObserver;
+    if (MO) {
+      try {
+        new MO(function (mutations) {
+          for (var i = 0; i < (mutations ? mutations.length : 0); i++) {
+            var added = mutations[i].addedNodes;
+            if (!added) continue;
+            for (var j = 0; j < added.length; j++) {
+              var n = added.item ? added.item(j) : added[j];
+              if (artHasArtNode(n)) { artKick(); break; }
+            }
+          }
+        }).observe(document.body, { childList: true, subtree: true });
+      } catch (e) {}
+    }
+    artScan();
+  }
   function start() {
     document.addEventListener("click", onClick, true);
     document.addEventListener("click", onAuxClick, false);
@@ -202,6 +409,7 @@
       } catch (e) {}
     }
     setInterval(patchPage, 700);
+    startArt();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();

@@ -86,7 +86,7 @@ def _fetch_chunk(filename, capture, start, size):
     url = "https://web.archive.org/web/%sid_/%s%s" % (capture["timestamp"], CDN, filename)
     request = urllib.request.Request(url, headers={
         "Range": "bytes=%d-%d" % (start, end),
-        "User-Agent": "The Wii U Eshop archived video player",
+        "User-Agent": "The Wii U eShop archived video player",
         "Accept-Encoding": "identity",
     })
     last_error = None

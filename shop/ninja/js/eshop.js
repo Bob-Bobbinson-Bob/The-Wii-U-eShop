@@ -1,5 +1,5 @@
 /*
- * The Wii U Eshop front-end. Layout and flow modeled on the Wii U eShop.
+ * The Wii U eShop front-end. Layout and flow modeled on the Wii U eShop.
  * ES5 only (the applet is NX 3.0 / old WebKit): var, function, no arrow functions, no fetch.
  *
  * Navigation: the applet's NATIVE cursor (all buttons are <a href>, A/taps arrive as clicks).
@@ -8,7 +8,7 @@
  * Catalog: catalog.json from the store (the plugin ships its own NUS catalogue).
  */
 (function () {
-  var VERSION = '1.7.0';
+  var VERSION = '1.7.1';
 
   // ------------------------------------------------------------------ utils
   function $(id) { return document.getElementById(id); }
@@ -367,7 +367,7 @@
     try { wiiuSound[BGM_FN](name); report('bgm-switch:' + name, true); } catch (e) { report('bgm-switch-error:' + e, true); }
   }
 
-  // ------------------------------------------------------------------ The Wii U Eshop plugin
+  // ------------------------------------------------------------------ The Wii U eShop plugin
   // The plugin serves this page through 127.0.0.1 inside the eShop; its own endpoints are under /__plugin__/.
   var LOCAL = 'http://127.0.0.1:8571';
   var PLUG = null; // /ping answer once the plugin answered
@@ -396,13 +396,21 @@
         if (!findPlugin.quiet || (j && j.v)) report('ping ' + b + ': ' + (j && j.v ? 'ok' : lastApiError));
         if (j && j.v) { LOCAL = b; done(j); return; }
         if (i === bases.length && bases.length === 3) {
-          var x = new XMLHttpRequest();
+          var x = new XMLHttpRequest(), wdone = false, wt = null;
+          function wfinish(ip) {
+            if (wdone) return;
+            wdone = true;
+            if (wt) clearTimeout(wt);
+            if (ip) bases.push('http://' + ip + ':8571');
+            next();
+          }
           x.onreadystatechange = function () {
             if (x.readyState !== 4) return;
-            if (x.status === 200 && /^[0-9.]+$/.test(x.responseText)) bases.push('http://' + x.responseText + ':8571');
-            next();
+            wfinish(x.status === 200 && /^[0-9.]+$/.test(x.responseText) ? x.responseText : null);
           };
-          try { x.open('GET', '/__wiiueshop__/whoami?t=' + new Date().getTime(), true); x.send(null); } catch (e) { next(); }
+          // A whoami request that never answers must not stop plugin discovery for the session.
+          wt = setTimeout(function () { try { x.abort(); } catch (e) {} wfinish(null); }, 4000);
+          try { x.open('GET', '/__wiiueshop__/whoami?t=' + new Date().getTime(), true); x.send(null); } catch (e) { wfinish(null); }
           return;
         }
         next();
@@ -498,7 +506,7 @@
 
 
   // ------------------------------------------------------------------ state
-  var data = { title: 'The Wii U Eshop', balance: '$0.00', items: [], news: [], sections: [] };
+  var data = { title: 'The Wii U eShop', balance: '$0.00', items: [], news: [], sections: [] };
   var byId = {};
   var ARCHIVE_DATA = null, ARCHIVE_LOADING = false, ARCHIVE_ERROR = false, ARCHIVE_QUALITY = {};
   var ARCHIVE_QUERY = '', ARCHIVE_SEARCH_PAGE = 1;
@@ -525,9 +533,15 @@
   }
   function iconShapeClass(it) { return it && it.icon_shape === 'square' ? ' icon-square' : ''; }
   // Image proportions are stored with each app: custom stores can use square icons.
+  function artAttr(src) {
+    var p = artBasePath(src);
+    return p ? ' data-art-path="' + esc(p) + '"' : '';
+  }
   function pic(src) {
     var mat = DARK_MODE ? '#252c38' : '#ffffff';
-    return '<span class="pic" style="background-image:url(\'' + esc(src).replace(/'/g, '%27') + '\');background-color:' + mat + '"></span>';
+    var artPath = artBasePath(src);
+    return '<span class="pic"' + (artPath ? ' data-art-path="' + esc(artPath) + '"' : '') +
+      ' style="background-image:url(\'' + esc(src).replace(/'/g, '%27') + '\');background-color:' + mat + '"></span>';
   }
   // This store's own texts (catalog.json) may carry translations: "i18n": {"en": {"description": "..."}}
   function loc(o, f) {
@@ -799,7 +813,7 @@
   }
 
   // One row in the original eShop shelf layout (shelf02_01 / template_title).
-  // The actions are the same The Wii U Eshop actions: title, download (NUS -> Download Management), wish.
+  // The actions are the same The Wii U eShop actions: title, download (NUS -> Download Management), wish.
   function eRow(it, rank) {
     var owned = isOwned(it.id), inst = INST[it.id];
     var lm = (window.StoreMeta && StoreMeta.meta(it.id)) || null;
@@ -1017,7 +1031,7 @@
     var representative = null, videos = ARCHIVE_DATA ? ARCHIVE_DATA.videos : [];
     for (var i = 0; i < videos.length; i++) if (archiveFilterMatches(videos[i], filter)) { representative = videos[i]; break; }
     var image = representative ? archiveImage(representative.icon || representative.banner) : '';
-    var art = '<span class="pt-art archive-art"' + (image ? ' style="background-image:url(\'' + esc(image) + '\')"' : '') + '>' +
+    var art = '<span class="pt-art archive-art"' + artAttr(image) + (image ? ' style="background-image:url(\'' + esc(image) + '\')"' : '') + '>' +
       (image ? '' : '<span class="pt-dots"></span>') + '<span class="archive-glyph">&#9654;</span></span>';
     return link('portrait', 'archive-filter', filter,
       art +
@@ -1049,12 +1063,13 @@
     var results = $('archive-search-results'), browse = $('archive-browse');
     if (results) results.innerHTML = archiveSearchResults();
     if (browse) browse.style.display = ARCHIVE_QUERY.replace(/^\s+|\s+$/g, '') ? 'none' : '';
+    artKick();
   }
   function archiveGenreTile(genre) {
     var first = null, vs = ARCHIVE_DATA.videos;
     for (var i = 0; i < vs.length; i++) if (vs[i].genres.indexOf(genre) >= 0) { first = vs[i]; break; }
     var image = first ? archiveImage(first.banner || first.icon) : '';
-    var art = image ? '<span class="pt-art archive-art" style="background-image:url(\'' + esc(image) + '\')"></span>' :
+    var art = image ? '<span class="pt-art archive-art"' + artAttr(image) + ' style="background-image:url(\'' + esc(image) + '\')"></span>' :
       '<span class="pt-art archive-art"><span class="pt-dots"></span><span class="archive-glyph">&#9654;</span></span>';
     return link('portrait', 'archive-category', genre,
       art + '<span class="pt-cap">' + esc(genre) + '<small>' + esc(archiveCount(genre)) + '</small></span>');
@@ -1062,7 +1077,7 @@
   function archiveVideoRow(video) {
     var image = archiveImage(video.icon || video.banner);
     return link('archive-row', 'archive-video', video.id,
-      '<span class="archive-thumb">' + (image ? '<img src="' + esc(image) + '" alt="">' : '') + '<span class="archive-thumb-play">&#9654;</span></span>' +
+      '<span class="archive-thumb">' + (image ? '<img src="' + esc(image) + '" alt=""' + artAttr(image) + '>' : '') + '<span class="archive-thumb-play">&#9654;</span></span>' +
       '<span class="archive-row-copy"><b>' + esc(video.name) + '</b><small>' + esc(video.title || video.genres.join(' · ')) + (video.duration ? ' · ' + esc(formatDuration(video.duration)) : '') + '</small></span><span class="archive-chevron">›</span>');
   }
   function formatDuration(seconds) {
@@ -1275,6 +1290,7 @@
     var hqUrl = archiveVideoUrl(video, 'hq'), lqUrl = archiveVideoUrl(video, 'lq');
     var streamUrl = quality === 'lq' ? (lqUrl || hqUrl) : (hqUrl || lqUrl);
     var poster = archiveImage(video.banner || video.icon);
+    var posterAttr = artAttr(poster);
     var nativePlayer = isWiiUVideo();
     var stage;
     if (nativePlayer) {
@@ -1284,10 +1300,10 @@
       stage = '<div class="archive-native-videos">' +
         '<video id="archive-hq" width="1" height="1" controls preload="none"' + (quality === 'hq' && initialUrl ? ' src="' + esc(initialUrl) + '"' : '') + '></video>' +
         '<video id="archive-lq" width="1" height="1" controls preload="none"' + (quality === 'lq' && initialUrl ? ' src="' + esc(initialUrl) + '"' : '') + '></video>' +
-        '</div><div class="archive-native-note">' + (poster ? '<img class="archive-poster" src="' + esc(poster) + '" alt="">' : '') +
+        '</div><div class="archive-native-note">' + (poster ? '<img class="archive-poster" src="' + esc(poster) + '" alt=""' + posterAttr + '>' : '') +
         '<p>' + esc(T('archive_native_hint')) + '</p></div>';
     } else {
-      stage = '<video id="archive-player" controls preload="metadata" playsinline' +
+      stage = '<video id="archive-player" controls preload="metadata" playsinline' + posterAttr +
         (poster ? ' poster="' + esc(poster) + '"' : '') + (streamUrl ? ' src="' + esc(streamUrl) + '" data-src-url="' + esc(streamUrl) + '"' : '') + '></video>';
     }
     var h = crumb(T('archived_videos')) + '<div class="archive-detail"><h1>' + esc(video.name) + '</h1>' +
@@ -1304,19 +1320,28 @@
     if (ARCHIVE_LOADING || ARCHIVE_DATA) return;
     ARCHIVE_LOADING = true;
     ARCHIVE_ERROR = false;
-    var x = new XMLHttpRequest();
-    x.onreadystatechange = function () {
-      if (x.readyState !== 4) return;
+    var x = new XMLHttpRequest(), done = false, t = null;
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      if (t) clearTimeout(t);
       ARCHIVE_LOADING = false;
-      try { if (x.status === 200) ARCHIVE_DATA = JSON.parse(x.responseText); else ARCHIVE_ERROR = true; }
-      catch (e) { ARCHIVE_ERROR = true; }
+      if (!ok) ARCHIVE_ERROR = true;
       var ph = parseHash(), v = ph.view;
       if (v === 'title' && ph.arg) updateTitleVideos(ph.arg);
       // A failed archive list must not re-render the home page (it would reset lazy images and scroll).
       if (v === 'archive' || v === 'archive-category' || v === 'archive-filter' || v === 'archive-video') route();
+    }
+    // A stalled request must unlock the page and offer the retry instead of loading forever.
+    t = setTimeout(function () { try { x.abort(); } catch (e) {} finish(false); }, 15000);
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) return;
+      var ok = false;
+      try { if (x.status === 200) { ARCHIVE_DATA = JSON.parse(x.responseText); ok = true; } } catch (e) { ok = false; }
+      finish(ok);
     };
     try { x.open('GET', '/archived-videos.json', true); x.send(null); }
-    catch (e) { ARCHIVE_LOADING = false; ARCHIVE_ERROR = true; }
+    catch (e) { finish(false); }
   }
 
   // ---- Videos of a title (built-in /title-videos.json: catalogue item id -> archived video ids)
@@ -1325,19 +1350,27 @@
     if (TITLE_VIDEOS || TITLE_VIDEOS_LOADING) return;
     TITLE_VIDEOS_LOADING = true;
     TITLE_VIDEOS_ERR = false;
-    var x = new XMLHttpRequest();
-    x.onreadystatechange = function () {
-      if (x.readyState !== 4) return;
+    var x = new XMLHttpRequest(), done = false, t = null;
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      if (t) clearTimeout(t);
       TITLE_VIDEOS_LOADING = false;
-      try {
-        if (x.status === 200) { var j = JSON.parse(x.responseText); TITLE_VIDEOS = j && j.videos ? j : { videos: j || {} }; }
-        else TITLE_VIDEOS_ERR = true;
-      } catch (e) { TITLE_VIDEOS_ERR = true; }
+      if (!ok) TITLE_VIDEOS_ERR = true;
       if (!TITLE_VIDEOS_ERR) loadArchiveData();
       var ph = parseHash();
       if (ph.view === 'title' && ph.arg) updateTitleVideos(ph.arg);
+    }
+    t = setTimeout(function () { try { x.abort(); } catch (e) {} finish(false); }, 15000);
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) return;
+      var ok = false;
+      try {
+        if (x.status === 200) { var j = JSON.parse(x.responseText); TITLE_VIDEOS = j && j.videos ? j : { videos: j || {} }; ok = true; }
+      } catch (e) { ok = false; }
+      finish(ok);
     };
-    try { x.open('GET', '/title-videos.json', true); x.send(null); } catch (e) { TITLE_VIDEOS_LOADING = false; TITLE_VIDEOS_ERR = true; }
+    try { x.open('GET', '/title-videos.json', true); x.send(null); } catch (e) { finish(false); }
   }
   function titleVideosInner(id) {
     if (!TITLE_VIDEOS) return TITLE_VIDEOS_ERR ? '<div class="tsec">' + esc(T('videos_sec')) + '</div><div class="ur-msg">' + esc(T('archive_unavailable')) + '</div>' : '';
@@ -1352,7 +1385,7 @@
   }
   function updateTitleVideos(id) {
     var box = $('videos-box'), ph = parseHash();
-    if (box && ph.view === 'title' && ph.arg === id) box.innerHTML = titleVideosInner(id);
+    if (box && ph.view === 'title' && ph.arg === id) { box.innerHTML = titleVideosInner(id); artKick(); }
   }
 
   function tileHtml(it) {
@@ -1363,9 +1396,9 @@
 
   // ---- Title page
   // Original eShop title page (data01_01 / template_title). Every action is the
-  // same The Wii U Eshop action: nussys (Download Management handoff), nussd (SD only, setting),
+  // same The Wii U eShop action: nussys (Download Management handoff), nussd (SD only, setting),
   // wish, download/update/redownload, dlremove. The live boxes (#nus-box, #space-box,
-  // #rv-box) and related items are the existing The Wii U Eshop renderers.
+  // #rv-box) and related items are the existing The Wii U eShop renderers.
   views.title = function (id) {
     var it = byId[id];
     if (!it) return '<div class="empty">' + esc(T('not_exist')) + '</div>';
@@ -1397,7 +1430,7 @@
     if (it.screens && it.screens.length) {
       shots = '<div class="title-screenshot"><ul id="el_screenshot">';
       for (i = 0; i < it.screens.length; i++) shots += '<li>' + link('', 'shot', it.id + '|' + i,
-        '<span class="pic lazy-img" data-src="' + esc(it.screens[i]) + '"></span>') + '</li>';
+        '<span class="pic lazy-img" data-src="' + esc(it.screens[i]) + '"' + artAttr(it.screens[i]) + '></span>') + '</li>';
       shots += '</ul></div>';
     }
     var main;
@@ -1423,10 +1456,11 @@
     var desc = loc(it, 'description') || '';
     var long = desc.length > 260 || (desc.match(/\n/g) || []).length > 3;
     var banner = (ld && (ld.banner || ld.top)) || '';
+    var bannerAttr = artAttr(banner);
     var headStyle = banner ? 'background-image:url(\'' + esc(banner).replace(/'/g, '%27') + '\');' : '';
     return '<div id="data01_01" class="store-page">' +
-      '<div id="title-header" style="' + headStyle + '">' +
-        (banner ? '<img src="' + esc(banner) + '" alt="" onerror="this.style.display=\'none\'">' : '') +
+      '<div id="title-header" style="' + headStyle + '"' + bannerAttr + '>' +
+        (banner ? '<img src="' + esc(banner) + '" alt=""' + bannerAttr + ' onerror="this.style.display=\'none\'">' : '') +
       '</div>' +
       '<div id="title-main">' +
         '<div class="title-outline">' +
@@ -1562,7 +1596,7 @@
   var ARROW = '<span class="arr"></span>';
 
   // Original eShop My Menu (mymenu.css / template_mymenu). The buttons keep all
-  // existing The Wii U Eshop actions: funds, cards, offers, wish items, rate, downloads, queue,
+  // existing The Wii U eShop actions: funds, cards, offers, wish items, rate, downloads, queue,
   // activity and settings.
   views.mymenu = function () {
     var h = '<div id="header-menu" class="store-page store-mymenu"><h1>' + esc(T('mymenu')) + '</h1></div>' +
@@ -1732,7 +1766,7 @@
     // Older installed plugins know how to replace a .wps in Aroma's folder but do not know the
     // staged-update destination. Use the safe staging path only once that support exists.
     var staged = versionCompare(PLUG.v, '1.4.2') >= 0;
-    var it = { id: PLUGIN_UPDATE_ID, name: 'The Wii U Eshop', icon: 'img/wiiu-eshop-logo.svg', kind: 'plugin',
+    var it = { id: PLUGIN_UPDATE_ID, name: 'The Wii U eShop', icon: 'img/wiiu-eshop-logo.svg', kind: 'plugin',
       download: { url: info.url, dest: staged ? 'plugin-update' : 'plugins', file: 'wiiu-eshop.wps', sha256: info.sha256, size: info.size, ver: info.version } };
     byId[PLUGIN_UPDATE_ID] = it;
     startDownload(PLUGIN_UPDATE_ID);
@@ -1825,7 +1859,7 @@
     for (var t = 0; t < TITLES.length; t++) h += gameRow(TITLES[t]);
     return h;
   };
-  // Version of what The Wii U Eshop installed (from its record), shown on the title page.
+  // Version of what The Wii U eShop installed (from its record), shown on the title page.
   function loadVersion(it) {
     var i = INST[it.id];
     if (!PLUG || !i || i.how !== 'store' || i.ver || !it.download.pkg) return;
@@ -2192,7 +2226,7 @@
     var it = byId[id];
     if (!it || !it.download || it.download.dest !== 'nus') { sound('error'); dialog(esc(T('only_nus')), [{ label: T('ok'), primary: true }]); return; }
     // Owned title: hand it to Download Management (retry or first download, never charged again).
-    // Not owned yet: The Wii U Eshop simulated purchase starts the same handoff after Purchase.
+    // Not owned yet: The Wii U eShop simulated purchase starts the same handoff after Purchase.
     if (isOwned(id)) requestInstall(id);
     else { sound('decide'); buy(id); }
   }
@@ -2620,7 +2654,7 @@
     paintDlStrip();
   }, 1000);
 
-  // Delete: through The Wii U Eshop's record when it has one, else the package's own file list.
+  // Delete: through The Wii U eShop's record when it has one, else the package's own file list.
   function removeDownload(id) {
     var it = byId[id], inst = INST[id];
     if (!it || !it.download || !PLUG) return;
@@ -2758,7 +2792,7 @@
     } else h += '<div class="note">' + esc(T('no_plugin')) + '</div>';
     h += pluginUpdateSection();
     h += '<div class="group-title">' + esc(T('info')) + '</div><div class="panel">' +
-      '<b>The Wii U Eshop</b> v' + VERSION + ' &middot; ' + (PLUG ? 'plugin v' + esc(PLUG.v) : 'plugin: -') + '</div>';
+      '<b>The Wii U eShop</b> v' + VERSION + ' &middot; ' + (PLUG ? 'plugin v' + esc(PLUG.v) : 'plugin: -') + '</div>';
     // Credits & Acknowledgements: the very bottom of Settings.
     h += '<div class="group-title">' + esc(T('credits_title')) + '</div>' + creditsHtml();
     return h;
@@ -2781,8 +2815,8 @@
       return o + '</div>';
     }
     h += group('credits_code', [
-      { name: 'The Wii U Eshop', author: 'Bob Bobbinson', use: 'This fork: NUS download and install backend, built-in store, account compatibility, catalogue, console pages and video relay.', link: '', lic: 'GPL-3.0' },
-      { name: 'eShop-U', author: 'eithancrea-true (original project)', use: 'Base plugin, eShop applet redirect, store pages, reviews service and purchase screens of this fork. Renamed and extended as The Wii U Eshop.', link: 'https://github.com/eithancrea-true/eshop-u', lic: 'GPL-3.0' },
+      { name: 'The Wii U eShop', author: 'Bob Bobbinson', use: 'This fork: NUS download and install backend, built-in store, account compatibility, catalogue, console pages and video relay.', link: '', lic: 'GPL-3.0' },
+      { name: 'eShop-U', author: 'eithancrea-true (original project)', use: 'Base plugin, eShop applet redirect, store pages, reviews service and purchase screens of this fork. Renamed and extended as The Wii U eShop.', link: 'https://github.com/eithancrea-true/eshop-u', lic: 'GPL-3.0' },
       { name: 'LarpShop', author: 'Sudou64', use: 'Archived original eShop front page (home tiles), catalogue metadata, title details, Archived Videos browser and the Wii U video player flow (hidden HQ/LQ video elements, window.wiiu.videoplayer).', link: 'https://github.com/Sudou64/LarpShop', lic: 'No licence file in the repository (all rights reserved by its author); used with attribution' },
       { name: 'NUSspli (with the Download Management handoff, PR #500)', author: 'V10lator, Pokes303 and contributors (PR #500 by malik05051)', use: 'NUS download and install backend inside the plugin: title metadata, tickets, contents and the Download Management handoff.', link: 'https://github.com/V10lator/NUSspli', lic: 'GPL-3.0' },
       { name: 'Inkay', author: 'Pretendo Network', use: 'eShop applet access patching and URL/identity hooks that keep the eShop usable.', link: 'https://github.com/PretendoNetwork/Inkay', lic: 'GPL-3.0' },
@@ -2816,7 +2850,7 @@
       { name: 'Cloudflare Workers', author: 'Cloudflare, Inc.', use: 'Relay for the reviews service and for archived video streams (workers/).', link: 'https://workers.cloudflare.com/', lic: 'Cloudflare terms of service' },
       { name: 'Surge (surge.sh)', author: 'Surge', use: 'Static hosting of the public web store and global content.', link: 'https://surge.sh/', lic: 'Surge terms of service' }
     ]);
-    h += '<div class="panel credits"><b>The Wii U Eshop</b> &middot; ' + esc(T('license_line')) + '<br>' +
+    h += '<div class="panel credits"><b>The Wii U eShop</b> &middot; ' + esc(T('license_line')) + '<br>' +
       '<span class="credits-note">' + esc(T('credits_note')) + '</span></div>';
     return h;
   }
@@ -3011,6 +3045,7 @@
       hideBoot();
       if (!ARCHIVE_ERROR) loadArchiveData();
       bindInputs();
+      artScan();
       return;
     }
     $('side').style.display = '';
@@ -3026,6 +3061,7 @@
     lazyReset();
     lazyScan();
     bootReadyCheck();
+    artScan();
     if (view === 'archive-video') {
       var apl = $('archive-player'), ahq = $('archive-hq'), alq = $('archive-lq');
       if (apl) {
@@ -3077,7 +3113,7 @@
     var until = GMAINTENANCE_UNTIL ? new Date(GMAINTENANCE_UNTIL * 1000).toLocaleString('en-US') : '';
     return '<div class="maintenance-stripe"></div><section class="maintenance-content">' +
       '<h1>The store is currently on maintenance</h1>' +
-      '<img class="maintenance-banner" src="img/maintenance-banner.png" alt="The Wii U Eshop">' +
+      '<img class="maintenance-banner" src="img/maintenance-banner.png" alt="The Wii U eShop">' +
       (until ? '<p>Please check again at</p><strong class="maintenance-time">' + esc(until) + '</strong>' : '') +
       '</section><div class="maintenance-stripe"></div>';
   }
@@ -3699,7 +3735,7 @@
       })(id);
     }
   }
-  // Purchase confirmed (The Wii U Eshop's buy_btn dialog): charge the simulated wallet once, record
+  // Purchase confirmed (The Wii U eShop's buy_btn dialog): charge the simulated wallet once, record
   // the purchase and ownership, then start the existing download workflow automatically.
   // A failed download never touches this state; the title stays owned and can be retried.
   function completePurchase(id) {
@@ -4010,7 +4046,7 @@
   // ------------------------------------------------------------------ ratings and reviews
   // Stars 1-5, the two questions of the original eShop ("who is it for", "how do you play it") and a
   // short comment, shown with the writer's Mii. Titles from the default catalogue get global
-  // reviews, shared by every console (the plugin forwards them to The Wii U Eshop reviews server).
+  // reviews, shared by every console (the plugin forwards them to The Wii U eShop reviews server).
   //  - A store on someone's own server: its own programs' reviews stay on that server.
   var GLOBAL_SITE = 'eshop-u.surge.sh';
   var REVIEWS_API = 'https://eshop-u-reviews.mirnuvikiara.workers.dev';
@@ -4587,7 +4623,7 @@
         if (s.value === last) return;
         last = s.value;
         var r = $('results');
-        if (r) r.innerHTML = searchResults(s.value);
+        if (r) { r.innerHTML = searchResults(s.value); artKick(); }
       }, 250);
     }
     // the console's keyboard only fills the field when it closes: listen to change/blur too
@@ -4793,8 +4829,13 @@
     for (var j = 0; j < LAZY_PEND.length; j++) {
       var el = LAZY_PEND[j];
       if (el.getAttribute('data-lazy') === '1') continue;
-      var r = el.getBoundingClientRect();
-      if (r.width + r.height > 0 && r.top < 920 && r.bottom > -200) {
+      var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      var measured = r && typeof r.width === 'number' && typeof r.height === 'number' &&
+                     isFinite(r.width) && isFinite(r.height) && r.width + r.height > 0 &&
+                     typeof r.top === 'number' && isFinite(r.top);
+      // Old WebKit can report an empty rect for an image with no source yet; load it at once
+      // instead of leaving a blank/broken image on the page.
+      if (!measured || (r.top < 920 && r.bottom > -200)) {
         el.setAttribute('data-lazy', '1');
         LAZY_Q.push(el);
       } else left.push(el);
@@ -4810,6 +4851,8 @@
       if (src) {
         if (el.tagName && el.tagName.toLowerCase() === 'img') el.src = src;
         else el.style.backgroundImage = "url('" + src.replace(/'/g, '%27') + "')";
+        var artPath = artBasePath(src);
+        if (artPath) { el.setAttribute('data-art-path', artPath); artKick(); }
       }
       n++;
     }
@@ -4822,6 +4865,270 @@
     LAZY_LAST = now;
     lazyScan();
   }, false);
+
+  // ------------------------------------------------------------------ late artwork
+  // While the artwork pack is still downloading, the server answers with the built-in
+  // placeholder and serves real images from the already-verified part of the download as
+  // chunks arrive. This watcher checks which artwork images on the screen are available now
+  // (one small batched request) and reloads only those, so placeholders turn into the real
+  // pictures without a page refresh. Once the full pack is ready every image is reloaded once.
+  var ART_BUSY = false, ART_TIMER = null, ART_FULL = false, ART_DONE = false;
+  var ART_CURSOR = 0, ART_SEQ = 0, ART_DELAY = 2000, ART_RESCAN = false;
+  var ART_READY = {}, ART_OBSERVER = null, ART_EPOCH = null;
+  var ART_SELECTOR = '[data-art-path], [data-src], img[src], video[poster], .pic[style], .pt-art[style], #title-header[style], [style*="archive-thumbs"], [style*="/ninja/art/"], [style*="/title-art/"]';
+  function artBasePath(u) {
+    u = String(u || '');
+    if (u.indexOf('//') === 0) {
+      var sl0 = u.indexOf('/', 2);
+      u = sl0 < 0 ? '' : u.substring(sl0);
+    } else if (u.indexOf('://') > 0) {
+      var slash = u.indexOf('/', u.indexOf('://') + 3);
+      if (slash < 0) return '';
+      u = u.substring(slash);
+    }
+    var q = u.indexOf('?'); if (q >= 0) u = u.substring(0, q);
+    var h = u.indexOf('#'); if (h >= 0) u = u.substring(0, h);
+    if (u.indexOf('/ninja/art/') === 0) return /^\/ninja\/art\/[0-9a-fA-F]{16}\.jpg$/.test(u) ? u.toLowerCase() : '';
+    if (u.indexOf('/archive-thumbs/') === 0) return /^\/archive-thumbs\/[0-9a-fA-F]{64}\.jpg$/.test(u) ? u.toLowerCase() : '';
+    if (u.indexOf('/title-art/') === 0) return /^\/title-art\/[0-9a-fA-F]{64}\.(?:jpg|png)$/.test(u) ? u.toLowerCase() : '';
+    return '';
+  }
+  function artBgUrl(bg) {
+    if (!bg) return '';
+    var m = /url\(['"]?([^'")]+)['"]?\)/i.exec(bg);
+    return m ? m[1] : '';
+  }
+  function artElBase(el) {
+    var tag = el.tagName ? el.tagName.toUpperCase() : '';
+    var p = el.getAttribute ? el.getAttribute('data-art-path') : '';
+    if (p) return artBasePath(p);
+    if (tag === 'IMG') {
+      var b = el.getAttribute ? artBasePath(el.getAttribute('src') || '') : '';
+      if (b) return b;
+    } else if (tag === 'VIDEO') {
+      var bp = el.getAttribute ? artBasePath(el.getAttribute('poster') || '') : '';
+      if (bp) return bp;
+    }
+    if (el.getAttribute) {
+      var ds = el.getAttribute('data-src') || '';
+      var bd = artBasePath(ds);
+      if (bd) return bd;
+    }
+    var bg = el.style ? el.style.backgroundImage : '';
+    return artBasePath(artBgUrl(bg));
+  }
+  function artSetEl(el, base) {
+    var tag = el.tagName ? el.tagName.toUpperCase() : '';
+    var src = base + '?a=' + (++ART_SEQ);
+    if (tag === 'IMG') {
+      if (el.getAttribute('data-src') != null) el.setAttribute('data-src', src); // the lazy loader must keep this URL
+      el.setAttribute('src', src);
+    } else if (tag === 'VIDEO') {
+      el.setAttribute('poster', src);
+    } else {
+      if (el.getAttribute('data-src') != null) el.setAttribute('data-src', src);
+      el.style.backgroundImage = "url('" + src.replace(/'/g, '%27') + "')";
+    }
+    if (!el.getAttribute('data-art-path')) el.setAttribute('data-art-path', base);
+    el.setAttribute('data-art-ok', '1');
+    el.removeAttribute('data-art-pending');
+  }
+  function artHasPending() {
+    if (!document.querySelector) return true;
+    try { return !!document.querySelector('[data-art-pending]'); } catch (e) { return true; }
+  }
+  function artSchedule(ms) {
+    if (ART_DONE || ART_TIMER || PC_WEB || !PLUG) return;
+    ART_TIMER = setTimeout(function () {
+      ART_TIMER = null;
+      if (ART_BUSY) { ART_RESCAN = true; return; }
+      artScan();
+    }, ms == null ? ART_DELAY : ms);
+  }
+  // New content (navigation, search results, video rows, MutationObserver) asks for a fresh
+  // check soon instead of waiting for the backoff of an existing poll.
+  function artTitlePending() {
+    if (!document.querySelectorAll) return false;
+    var els = document.querySelectorAll(ART_SELECTOR);
+    for (var i = 0; i < els.length; i++) {
+      if (els[i].getAttribute('data-art-ok') === '1') continue;
+      var b = artElBase(els[i]);
+      if (b && b.indexOf('/title-art/') === 0) return true;
+    }
+    return false;
+  }
+  function artKick(ms) {
+    if (PC_WEB || !PLUG) return;
+    if (ART_DONE) {
+      // Title-page artwork is fetched on demand, also after the artwork pack was complete.
+      if (!artTitlePending()) return;
+      ART_DONE = false;
+    }
+    if (ART_BUSY) { ART_RESCAN = true; return; }
+    if (ART_TIMER) { clearTimeout(ART_TIMER); ART_TIMER = null; }
+    artSchedule(ms == null ? 50 : ms);
+  }
+  // Only DOM changes that add a pack-artwork element wake the watcher. Text updates such as
+  // download percentages and queue counters must not cancel the retry backoff.
+  function artHasArtNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    try {
+      if (artElBase(node)) return true;
+      if (node.querySelectorAll) {
+        var list = node.querySelectorAll(ART_SELECTOR);
+        for (var i = 0; i < list.length; i++) if (artElBase(list[i])) return true;
+      }
+    } catch (e) { return true; }
+    return false;
+  }
+  function artObserve() {
+    if (ART_OBSERVER) return;
+    var MO = window.MutationObserver || window.WebKitMutationObserver;
+    if (!MO || !document.body) return;
+    try {
+      ART_OBSERVER = new MO(function (mutations) {
+        if (!mutations || !mutations.length) return;
+        for (var i = 0; i < mutations.length; i++) {
+          var added = mutations[i].addedNodes;
+          if (!added) continue;
+          for (var j = 0; j < added.length; j++) {
+            var node = added.item ? added.item(j) : added[j];
+            if (artHasArtNode(node)) { artKick(); return; }
+          }
+        }
+      });
+      ART_OBSERVER.observe(document.body, { childList: true, subtree: true });
+    } catch (e) { ART_OBSERVER = null; }
+  }
+  function artScan() {
+    if (PC_WEB || !PLUG) return;
+    if (ART_DONE) {
+      // render() calls artScan() directly; title-page artwork must wake the watcher on old
+      // WebKit where no MutationObserver exists.
+      if (!artTitlePending()) return;
+      ART_DONE = false;
+    }
+    if (!document.querySelectorAll) return;
+    if (ART_BUSY) { ART_RESCAN = true; return; }
+    if (ART_TIMER) { clearTimeout(ART_TIMER); ART_TIMER = null; }
+    var els = document.querySelectorAll(ART_SELECTOR);
+    var map = {}, paths = [], i;
+    for (i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el.getAttribute('data-art-ok') === '1') continue;
+      var tag = el.tagName ? el.tagName.toUpperCase() : '';
+      if (tag === 'IMG' && !el.getAttribute('src') && !el.getAttribute('data-src')) continue;
+      // Lazy images join the watcher only after the lazy loader has selected their source.
+      if (el.className && (' ' + el.className + ' ').indexOf(' lazy-img ') >= 0 && el.getAttribute('data-lazy') !== '1') continue;
+      var base = artElBase(el);
+      if (!base) continue;
+      if (!el.getAttribute('data-art-path')) el.setAttribute('data-art-path', base);
+      el.setAttribute('data-art-pending', '1');
+      if (!map[base]) { map[base] = []; paths.push(base); }
+      map[base].push(el);
+    }
+    if (!paths.length) {
+      if (ART_FULL) ART_DONE = true;
+      else if (!ART_OBSERVER) artSchedule(8000); // very old browser with no MutationObserver
+      return;
+    }
+    var start = paths.length > 16 ? ART_CURSOR % paths.length : 0;
+    var limit = paths.length < 16 ? paths.length : 16;
+    var batch = [], k;
+    for (k = 0; k < limit; k++) batch.push(paths[(start + k) % paths.length]);
+    if (paths.length > 16) ART_CURSOR = (start + limit) % paths.length;
+    var q = '/__wiiueshop__/art-ready?p=' + batch.join(',');
+    var x = new XMLHttpRequest(), done = false;
+    ART_BUSY = true;
+    function finish(refreshed) {
+      ART_BUSY = false;
+      ART_DELAY = (ART_FULL || refreshed) ? 2000 : Math.min(ART_DELAY + 2000, 8000);
+      if (ART_RESCAN) {
+        ART_RESCAN = false;
+        artSchedule(40);
+        return;
+      }
+      if (ART_FULL) {
+        if (!artHasPending()) { ART_DONE = true; return; }
+        artSchedule(artTitlePending() ? 2000 : 80);
+        return;
+      }
+      if (artHasPending()) { artSchedule(); return; }
+      // Nothing is waiting for artwork on this page: stop polling. New artwork calls artKick()
+      // through the MutationObserver or the view updates above.
+      if (!ART_OBSERVER) artSchedule(8000);
+    }
+    var t = setTimeout(function () {
+      if (done) return;
+      done = true;
+      finish(false);
+    }, 4000);
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4 || done) return;
+      done = true; clearTimeout(t);
+      if (x.status !== 200) { finish(false); return; }
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { finish(false); return; }
+      if (!j) { finish(false); return; }
+      if (j.full) ART_FULL = true;
+      var ep = j.e == null ? null : String(j.e), epochChanged = false;
+      if (ep !== null) {
+        if (ART_EPOCH !== null && ART_EPOCH !== ep) {
+          // The partial download restarted or was truncated: previously ready paths must be
+          // checked again instead of being trusted by the page cache.
+          ART_READY = {};
+          epochChanged = true;
+        }
+        ART_EPOCH = ep;
+      }
+      var r = String(j.r || ''), refreshed = false;
+      for (k = 0; k < batch.length; k++) {
+        if (r.charAt(k) !== '1') {
+          delete ART_READY[batch[k]];
+          var failed = r.charAt(k) === '2';
+          var isTitle = batch[k].indexOf('/title-art/') === 0;
+          if (failed || (ART_FULL && !isTitle)) {
+            // A permanently failed title image, or a path missing from the full pack: keep
+            // the placeholder and stop polling it (a new scan would only queue it again).
+            // Title-page images still downloading stay pending even when the pack is ready.
+            var miss = map[batch[k]];
+            if (miss) for (var z = 0; z < miss.length; z++) {
+              if (miss[z].removeAttribute) miss[z].removeAttribute('data-art-pending');
+              miss[z].setAttribute('data-art-ok', '1');
+            }
+          }
+          continue;
+        }
+        refreshed = true;
+        var cached = !!ART_READY[batch[k]] && !epochChanged;
+        ART_READY[batch[k]] = 1;
+        var list = map[batch[k]];
+        if (!list) continue;
+        for (var m = 0; m < list.length; m++) {
+          if (list[m].parentNode == null) continue;
+          if (cached) {
+            // Verified in this download epoch before this element was created: its first
+            // request already got the real image, so only mark it ready.
+            list[m].setAttribute('data-art-ok', '1');
+            list[m].removeAttribute('data-art-pending');
+          } else {
+            artSetEl(list[m], batch[k]);
+          }
+        }
+      }
+      finish(refreshed);
+    };
+    try { x.open('GET', q + '&t=' + new Date().getTime(), true); x.send(null); }
+    catch (e) { clearTimeout(t); finish(false); }
+  }
+  function artWatch() {
+    if (PC_WEB || !PLUG) return;
+    // Run even when /ping says the full pack is ready: an image requested just before the
+    // pack became ready may still hold a placeholder, and the one batched /art-ready answer
+    // refreshes it once. After that the watcher stops (ART_DONE).
+    artObserve();
+    artScan();
+  }
 
   // Opened for one program (Wara Wara Plaza / Miiverse "Nintendo eShop" button, or a game's
   // eShop link): ?scene=detail&dst_title_id=0005000010xxxx00. Like the original StartPageDispatcher:
@@ -4858,7 +5165,7 @@
     setTimeout(function () { dialog(esc(T('jump_none')), [{ label: T('ok'), primary: true }]); }, 300);
   }
 
-  // Global The Wii U Eshop content (apps, news and a notice for everyone, whatever store they use), read
+  // Global The Wii U eShop content (apps, news and a notice for everyone, whatever store they use), read
   // through the plugin at /__global__/. Skipped when this store is the global site itself.
   function gpath(u) { return typeof u === 'string' && u.charAt(0) === '/' && u.indexOf('/__') !== 0 ? '/__global__' + u : u; }
   var GREV = '', GNOTICE = '', GNOTICE_COLOR = '#e05a00', GNOTICE_LOGO = false, GMAINTENANCE = false, GMAINTENANCE_UNTIL = 0;
@@ -4991,7 +5298,7 @@
         PLUG = j && j.v ? j : null;
         // Re-check the maintenance exception once the console account is known. The home page
         // is not re-rendered here (it would reset the lazy-loaded tiles and the scroll position).
-        if (PLUG) { watchNus(); dmBootRecover(); dmKick(); if (parseHash().view !== 'home' || GMAINTENANCE) route(); }
+        if (PLUG) { artWatch(); watchNus(); dmBootRecover(); dmKick(); if (parseHash().view !== 'home' || GMAINTENANCE) route(); }
         var langSynced = false;
         if (PLUG && PLUG.lang && hasLang(PLUG.lang)) {
           var prevPlugLang = load('plug_lang', '');

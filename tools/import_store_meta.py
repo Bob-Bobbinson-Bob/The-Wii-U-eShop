@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Vendor LarpShop's original Nintendo eShop frontend assets into The Wii U Eshop.
+"""Vendor LarpShop's original Nintendo eShop frontend assets into The Wii U eShop.
 
 LarpShop (https://github.com/Sudou64/LarpShop) keeps the original eShop web app:
 its minified stylesheets, original interface images, page templates and the archived
-store data. The Wii U Eshop stays the foundation: this script only copies the visual assets
+store data. The Wii U eShop stays the foundation: this script only copies the visual assets
 (CSS, images, home banners, templates) and builds a compact metadata adapter from
-LarpShop's catalogue so the existing The Wii U Eshop catalogue, NUS backend and Download
+LarpShop's catalogue so the existing The Wii U eShop catalogue, NUS backend and Download
 Management handoff keep working unchanged.
 
     python3 tools/import_store_meta.py /path/to/LarpShop
@@ -91,7 +91,7 @@ def main():
 
     # LarpShop's original SPA runtime (index.html + boot/woodlibs and the top/shelf/title
     # controllers). The original index.html loads js/store-adapter.js instead of the
-    # offline mock data, and js/store-integration.js wires the UI to The Wii U Eshop.
+    # offline mock data, and js/store-integration.js wires the UI to The Wii U eShop.
     os.makedirs(os.path.join(OUT, "js", "minified"), exist_ok=True)
     for f in RUNTIME_JS:
         src = os.path.join(site, "js", f)
@@ -124,7 +124,7 @@ def main():
     # Original home banners that LarpShop ships locally (banners/final/*).
     os.makedirs(os.path.join(OUT, "banners"), exist_ok=True)
 
-    # Map The Wii U Eshop catalogue titles -> LarpShop archived title records.
+    # Map The Wii U eShop catalogue titles -> LarpShop archived title records.
     ids = json.load(open(os.path.join(data, "title_ids.json"), encoding="utf-8"))
     by_tid = {str(k).upper(): v for k, v in ids.get("by_title_id", {}).items()}
     nsuid_to_item = {}
@@ -208,7 +208,7 @@ def main():
             shards.setdefault(shard, {})[it["id"]] = detail
 
     # Home page layout: LarpShop's archived original eShop home, with each tile and
-    # directory linked to The Wii U Eshop title / collection where one exists.
+    # directory linked to The Wii U eShop title / collection where one exists.
     store = json.load(open(os.path.join(data, "store.json"), encoding="utf-8"))
     coll_by_id = {str(c.get("id")): c for c in store.get("collections", [])}
     home = []
@@ -271,7 +271,7 @@ def main():
 
     # Filtered LarpShop store layout (home tiles, collections, charts) to the catalogue.
     # The SPA's adapter builds samurai/ninja responses at runtime from the host's real
-    # The Wii U Eshop catalogue plus the compact metadata above, so no duplicate index is stored.
+    # The Wii U eShop catalogue plus the compact metadata above, so no duplicate index is stored.
     ns_set = {str(v[0]) for v in matched.values()}
     try:
         os.remove(os.path.join(OUT, "meta", "api_index.json"))

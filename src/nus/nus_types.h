@@ -1,13 +1,13 @@
 #pragma once
 /**
- * The Wii U Eshop x NUSspli - shared types of the NUS backend.
+ * The Wii U eShop x NUSspli - shared types of the NUS backend.
  *
  * The TMD/TICKET/CETK layouts and the NUS protocol constants are taken from NUSspli
  * (github.com/V10lator/NUSspli, GPLv3):
  *   include/tmd.h, include/ticket.h, include/titles.h, include/file.h
  * Only the packing/static-assert helpers were adapted to this project.
  *
- * This file is part of The Wii U Eshop, distributed under the GNU GPLv3 as a whole because it
+ * This file is part of The Wii U eShop, distributed under the GNU GPLv3 as a whole because it
  * links the NUSspli implementation (see docs/NUSSPLI_INTEGRATION.md, "Licensing").
  */
 #include <cstddef>

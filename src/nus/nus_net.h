@@ -4,7 +4,7 @@
  *
  * NUSspli uses libcurl for this (src/downloader.c, downloadFile()); inside the eShop applet
  * curl is not an option, so this is the transport half of downloadFile() rewritten on the
- * console's own socket library, the same way The Wii U Eshop already talks to its store (see
+ * console's own socket library, the same way The Wii U eShop already talks to its store (see
  * local_server.cpp, dl_main()). Everything the user sees - resume, progress, cancellation,
  * HTTP status handling - keeps NUSspli's behaviour.
  *

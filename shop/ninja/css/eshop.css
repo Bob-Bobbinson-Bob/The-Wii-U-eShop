@@ -1,4 +1,4 @@
-/* The Wii U Eshop - layout modeled on the Wii U eShop (base 1280x720). Old WebKit (NX 3.0): -webkit- prefixes. */
+/* The Wii U eShop - layout modeled on the Wii U eShop (base 1280x720). Old WebKit (NX 3.0): -webkit- prefixes. */
 * { box-sizing: border-box; -webkit-box-sizing: border-box; -webkit-tap-highlight-color: rgba(0,0,0,0); }
 html, body { margin: 0; padding: 0; overflow-x: hidden; }
 html { background-color: #fcfcfc; }

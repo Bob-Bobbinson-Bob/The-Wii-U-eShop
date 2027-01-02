@@ -1,19 +1,19 @@
-# NUSspli backend in The Wii U Eshop
+# NUSspli backend in The Wii U eShop
 
 This document is the technical report for the integration of
-[NUSspli](https://github.com/V10lator/NUSspli) into this The Wii U Eshop fork: how each project works,
+[NUSspli](https://github.com/V10lator/NUSspli) into this The Wii U eShop fork: how each project works,
 which NUSspli components were reused, how they were adapted to the plugin/Applet environment, what
 was measured, and what could not be tested here.
 
-Short version: **The Wii U Eshop stays the frontend; NUSspli's download and installation core runs inside
-The Wii U Eshop plugin**, driven by the store's own JavaScript over the plugin's existing local HTTP
+Short version: **The Wii U eShop stays the frontend; NUSspli's download and installation core runs inside
+The Wii U eShop plugin**, driven by the store's own JavaScript over the plugin's existing local HTTP
 server. No separate application, no IPC to a second process, no simulated progress.
 
 ---
 
 ## 1. The two projects
 
-### The Wii U Eshop (the fork base, GPLv3)
+### The Wii U eShop (the fork base, GPLv3)
 
 A **WUPS plugin** loaded by Aroma into the *Wii U eShop applet* process:
 
@@ -22,7 +22,7 @@ A **WUPS plugin** loaded by Aroma into the *Wii U eShop applet* process:
 | Plugin entry | `src/main.cpp` | WUPS `WUPS_PLUGIN_NAME`, hooks installed right after `initial.oma` opens (so Inkay has already patched the applet's TLS), `wiiu-eshop.ini` on the SD card |
 | Hooks | `src/main.cpp` | `FSOpenFile`/`FSOpenFileAsync`/`FSOpenFileEx`, `connect`, `socket_lib_init` and `socket_lib_finish` — when the applet opens its store URL, the plugin rewrites it in memory to `http://127.0.0.1:<port>/ninja/wood_index.html?…` |
 | Local HTTP server | `src/local_server.cpp` | Serves the store's own HTML/JS/CSS out of `shop/` and implements a JSON API (`/nus/*`, `/status`, `/titles`, `/icon`, `/space`, …) that the store's JavaScript calls |
-| Store frontend | `shop/ninja/js/eshop.js`, `i18n.js` | The whole The Wii U Eshop UI (~3,900 lines of ES5, 8 languages) |
+| Store frontend | `shop/ninja/js/eshop.js`, `i18n.js` | The whole The Wii U eShop UI (~3,900 lines of ES5, 8 languages) |
 | SD access | `src/sdfs.cpp` | Inside the eShop process wut's `fs:/` devoptab is **not** usable, so everything goes through `FSClient`/`FSCmdBlock` sessions (`SdSession`) |
 
 Two consequences shaped the integration:
@@ -86,7 +86,7 @@ SDL glue is plain protocol/installation code.
   downloader state machine. The store already serializes downloads (`/dl` works the same way).
 * **Plain HTTP is correct here.** The NUS CDN is plain HTTP; NUSspli does not use TLS for it either,
   so the backend needs no certificate handling and does not depend on Inkay.
-* **Signature patches are assumed.** The Wii U Eshop already requires Aroma/Mocha, so NUSspli's `cfw.c`
+* **Signature patches are assumed.** The Wii U eShop already requires Aroma/Mocha, so NUSspli's `cfw.c`
   IOSU patches are not included; installation uses `MCP_InstallTitleAsync`, the same MCP path the
   plugin already used for its own WUP packages.
 
@@ -94,7 +94,7 @@ SDL glue is plain protocol/installation code.
 
 ## 3. Reuse map (what came from NUSspli, and where it lives)
 
-| NUSspli | The Wii U Eshop fork | Notes |
+| NUSspli | The Wii U eShop fork | Notes |
 | --- | --- | --- |
 | `include/tmd.h` | `src/nus/nus_types.h` (`NusTmdHeader`, `NusTmdContent`, `NusTmdContentInfo`) | Same layout and offsets, `static_assert`ed; **big-endian accessors added** (§5) |
 | `file.c: verifyTmd()` | `src/nus/nus_tmd.cpp: nus_tmd_parse()` | Same checks: content-count mirror, exact size (± `0x700` certs), TMD hash, content-table hash, per-content index/type/size; Teconmoon (all-zero hash) workaround kept |
@@ -107,8 +107,8 @@ SDL glue is plain protocol/installation code.
 | `installer.c` | `src/nus/nus_install.cpp` | `MCP_InstallTitleAsync`, MLC/USB, uninstall-before-reinstall, MCP progress, same error classes |
 | `state.c` job state | `src/nus/nus_job.cpp` | Single job, phases, cancel, resume, cleanup |
 | `gtitles.c` (title-key DB) | `src/nus/nus_gtitles.cpp` | The generated table, ported as a sorted 188-entry array (142 titles with an alternative password, 46 that NUSspli lists without a usable key). Titles not in the table use the keygen default `mypass`, exactly like NUSspli's `unkEnt` |
-| `src/cfw.c` | **not included** | See above: signature patches are already assumed by The Wii U Eshop |
-| `src/menu/*`, SDL UI | **not included** | The Wii U Eshop's UI replaces it |
+| `src/cfw.c` | **not included** | See above: signature patches are already assumed by The Wii U eShop |
+| `src/menu/*`, SDL UI | **not included** | The Wii U eShop's UI replaces it |
 
 Nothing in NUSspli's *protocol* was reimplemented from scratch: the TMD validator, the H3 math, the
 ticket/certificate builders, the key derivation and the MCP install sequence are ports of the
@@ -318,20 +318,20 @@ backend at all (a plugin built from the upstream project does not).
    exactly the bug the harness caught.
 2. **Transport.** NUSspli downloads with `curl` (`curl_easy_*`, write callbacks, `CURLOPT_RANGE`).
    The plugin cannot link its curl build, so `nus_net.cpp` is a small streaming GET on wut's
-   POSIX socket layer (`<sys/socket.h>`, `select`, `close`, `getaddrinfo` — The Wii U Eshop's own hooks
+   POSIX socket layer (`<sys/socket.h>`, `select`, `close`, `getaddrinfo` — The Wii U eShop's own hooks
    pass these through, and the backend thread is registered so the hooks ignore it). Same
    semantics: byte-range resume, exact-length verification, idle timeout, cancellation, and
    bounded `3xx` following (`CURLOPT_FOLLOWLOCATION` there, 4 hops here) with the `Range` header
    re-sent to the new target.
 3. **Filesystem.** NUSspli uses `coreinit` file handles through its `openFile()` helpers and its own
    `/vol/app_sd` mount. Inside the eShop applet the `fs:/` devoptab is not available, so everything
-   goes through The Wii U Eshop's `SdSession`/`sd_*` API (`src/sdfs.h`). `sd_write_small()` is limited to
+   goes through The Wii U eShop's `SdSession`/`sd_*` API (`src/sdfs.h`). `sd_write_small()` is limited to
    `0x2000` bytes, hence the chunked `write_whole()` for `title.tmd`.
 4. **No UI.** NUSspli's `debugPrintf`, menus and message boxes became `set_err()` codes and a
    `msg` string, which the store renders in its own dialogs and in the download queue page.
 5. **Staging folder.** NUSspli names it `"<name> [<tid>] v<ver>"`; the frontend has no folder name to
    hand over, so the backend uses `install/nus-<tid>-v<ver>/` under the same `install/` root that
-   The Wii U Eshop's WUP installer already uses.
+   The Wii U eShop's WUP installer already uses.
 6. **Title keys.** NUSspli ships a generated table (`gtitles.c`) that says *which* keygen password
    each title uses, so the user never types a key; titles it does not list fall back to `mypass`.
    That table is compiled in here (`src/nus/nus_gtitles.cpp`, 188 entries, recovered from a NUSspli
@@ -357,7 +357,7 @@ backend at all (a plugin built from the upstream project does not).
 | `fs:/` devoptab unusable in the applet | All file I/O via `SdSession`/`sd_*` |
 | NUS data is big-endian | Explicit accessors, verified on real TMDs (§7) |
 | The key database generator (`napi.v10lator.de`) does not answer from this network | The generated `src/gtitles.c` was taken from a NUSspli fork that commits it, compiled into the plugin, and is diffed back against that file by `tools/nus_probe/keys_check.sh` |
-| `MCP_InstallTitleAsync` needs `title.tmd`, `title.tik`, `title.cert` + `.app`s in one folder | Job writes all of them into `install/nus-<tid>-v<ver>/` before installing; The Wii U Eshop's existing Mocha `wiueshop_nus` mount fallback is reused when `/vol/external01` is not mapped. The contents are requested from the CDN as `…/<tid>/<content id>` (no extension) and stored locally as `<content id>.app`, the name MCP looks for. |
+| `MCP_InstallTitleAsync` needs `title.tmd`, `title.tik`, `title.cert` + `.app`s in one folder | Job writes all of them into `install/nus-<tid>-v<ver>/` before installing; The Wii U eShop's existing Mocha `wiueshop_nus` mount fallback is reused when `/vol/external01` is not mapped. The contents are requested from the CDN as `…/<tid>/<content id>` (no extension) and stored locally as `<content id>.app`, the name MCP looks for. |
 | A `.app` suffix on the request | The CDN answers `401 Unauthorized` to `…/<tid>/<content id>.app`, which surfaced as "the NUS refused the download" for every title. Only `.h3` keeps its suffix (`…/<tid>/<content id>.h3`). Confirmed against the live CDN: `00000000` → 200, `00000000.app` → 401, `00000003.h3` → 200. `tools/nus_probe/net_test.sh` now asserts this. |
 | Console-space check before a 20 GB game | `nus_free_space()` (FS free-space query for `/vol/storage_mlc01` / `/vol/storage_usb01`) and a refusal with `err:"space"` |
 
@@ -489,7 +489,7 @@ tools/nus_probe/net_test.sh        # the production transport: 200, 404, resume,
 
 ## 10. Licensing
 
-* The Wii U Eshop is distributed under the **GNU GPLv3** (`LICENSE` in the repository root).
+* The Wii U eShop is distributed under the **GNU GPLv3** (`LICENSE` in the repository root).
 * NUSspli is **GPLv3** as well.
 * `src/nus/` is a derivative of NUSspli's GPLv3 sources. Both projects use the same licence, so the
   combined plugin stays under the GPLv3 with no additional terms. The files derived from NUSspli

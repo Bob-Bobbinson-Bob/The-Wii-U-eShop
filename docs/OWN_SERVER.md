@@ -1,4 +1,4 @@
-# Running your own The Wii U Eshop server
+# Running your own The Wii U eShop server
 
 **Removed from the console in 1.5.5.** The plugin always serves its built-in store now. The
 **Settings → Store server** screen, the `/server` endpoint and the `builtin=0` mode are gone, and

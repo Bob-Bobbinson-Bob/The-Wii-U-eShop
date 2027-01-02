@@ -398,7 +398,7 @@ The register call succeeded again, and the title showed in the Download Manageme
 - Log: 12:59:37 plugin loaded, 13:01:04 eShop opened, 13:01:21 applet closed (2 -> 3), 13:02:15
   eShop opened -> URL not found, applet closed (3 -> 4), 13:02:25 applet closed (4 -> 5),
   13:02:31 `App: 0005001010047200` (Download Management applet opened; the user saw
-  "Installed"), 13:03:54 The Wii U Eshop loaded again.
+  "Installed"), 13:03:54 The Wii U eShop loaded again.
 - NIM image facts (static analysis, this run's work; DM side in `docs/DM_SCOPE_NOTES.md` 3.4):
   - TitlePackageInfo +0x48 is the task state byte at state object +0x37c (getter
     `FUN_e201b60c`; setters `FUN_e201b4dc` / `FUN_e201b49c`); `GetTitlePackageInfos` fills it

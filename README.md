@@ -51,7 +51,7 @@ On the first start, the plugin downloads two indexed store files from this repos
 
 ## Redownloading owned Nintendo purchases
 
-The store's **My Menu → Your Downloads → Redownload Nintendo purchases** entry explains how to return to Nintendo's eShop. Close the eShop, turn off **Enable The Wii U Eshop** in the Aroma plugin menu, and open Nintendo eShop with the account that owns the purchase. In **My Menu → Your Downloads**, select the software or content and choose **Download**. The console handles the download and installation. Check the progress in **HOME Menu → Download Management**. Turn **Enable The Wii U Eshop** back on to return to this store. This route depends on Nintendo's redownload service and on the account's access to the purchase.
+The store's **My Menu → Your Downloads → Redownload Nintendo purchases** entry explains how to return to Nintendo's eShop. Close the eShop, turn off **Enable The Wii U eShop** in the Aroma plugin menu, and open Nintendo eShop with the account that owns the purchase. In **My Menu → Your Downloads**, select the software or content and choose **Download**. The console handles the download and installation. Check the progress in **HOME Menu → Download Management**. Turn **Enable The Wii U eShop** back on to return to this store. This route depends on Nintendo's redownload service and on the account's access to the purchase.
 
 ## Settings
 
@@ -108,7 +108,7 @@ wsl -d Ubuntu -- bash scripts/build-wsl.sh
 Local checks that need no Wii U toolchain:
 
 ```sh
-bash tools/web_probe/check.sh
+bash tools/web_probe/check.sh   # also runs node tools/art_probe/check.js
 bash tools/pack_probe/check.sh
 python3 tools/pack_store.py --check
 ```
@@ -126,7 +126,7 @@ python3 tools/pack_store.py
 
 ## Credits
 
-* **The Wii U Eshop** - Bob Bobbinson. This fork: NUS download and install backend, built-in store, account compatibility, catalogue, console pages and video relay. GPL-3.0.
+* **The Wii U eShop** - Bob Bobbinson. This fork: NUS download and install backend, built-in store, account compatibility, catalogue, console pages and video relay. GPL-3.0.
 * [eShop-U](https://github.com/eithancrea-true/eshop-u) - eithancrea-true (original project). Base plugin, eShop applet redirect, store pages, reviews service and purchase screens of this fork. GPL-3.0.
 * [LarpShop](https://github.com/Sudou64/LarpShop) - Sudou64. Archived original eShop front page, catalogue metadata, title details, Archived Videos browser and the Wii U video player flow. The repository has no licence file (all rights reserved by its author); used with attribution.
 * [NUSspli](https://github.com/V10lator/NUSspli) - V10lator, Pokes303 and contributors, including PR #500 by malik05051. NUS download and install backend and Download Management handoff. GPL-3.0.
@@ -143,10 +143,10 @@ python3 tools/pack_store.py
 
 ## License
 
-The Wii U Eshop is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0). The NUS backend files in `src/nus/` come from NUSspli, which is also GPL-3.0. The third-party components listed under [Credits](#credits) keep their own licences.
+The Wii U eShop is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0). The NUS backend files in `src/nus/` come from NUSspli, which is also GPL-3.0. The third-party components listed under [Credits](#credits) keep their own licences.
 
 ## Disclaimer
 
-The Wii U Eshop is an unofficial homebrew project. It is not affiliated with, endorsed by or supported by Nintendo. Wii U, Nintendo eShop, Nintendo Network, Mii and related names, logos and artwork are trademarks or copyright works of Nintendo.
+The Wii U eShop is an unofficial homebrew project. It is not affiliated with, endorsed by or supported by Nintendo. Wii U, Nintendo eShop, Nintendo Network, Mii and related names, logos and artwork are trademarks or copyright works of Nintendo.
 
 The store does not sell games. All balances and purchases are simulated, and no real money is charged. Title downloads are requested from Nintendo's NUS servers. Only download and install content you are allowed to use; in many countries, downloading a commercial game you do not own is piracy. You are responsible for your console and for the laws in your country.

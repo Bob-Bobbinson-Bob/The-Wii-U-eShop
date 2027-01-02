@@ -106,7 +106,7 @@ int https_get(const char *host, const char *path, uint8_t *buf, int cap, int *de
     mbedtls_ssl_init(&t->ssl);
     int res = -2, got = 0, r;
     Conn c = {-1, keepGoing};
-    r = mbedtls_ctr_drbg_seed(&t->drbg, mbedtls_entropy_func, &t->ent, (const unsigned char *) "The Wii U Eshop", 7);
+    r = mbedtls_ctr_drbg_seed(&t->drbg, mbedtls_entropy_func, &t->ent, (const unsigned char *) "The Wii U eShop", 7);
     if (r == 0) r = mbedtls_ssl_config_defaults(&t->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     if (r == 0) {
         mbedtls_ssl_conf_authmode(&t->conf, MBEDTLS_SSL_VERIFY_NONE);
@@ -124,7 +124,7 @@ int https_get(const char *host, const char *path, uint8_t *buf, int cap, int *de
             if (!keepGoing()) break;
         if (r == 0) {
             char req[1100];
-            int n = snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U Eshop\r\nConnection: close\r\n\r\n", path, host);
+            int n = snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U eShop\r\nConnection: close\r\n\r\n", path, host);
             int sent = 0;
             if (n > 0 && n < (int) sizeof(req))
                 while (sent < n && (r = mbedtls_ssl_write(&t->ssl, (const unsigned char *) req + sent, n - sent)) > 0) sent += r;
@@ -159,9 +159,9 @@ static int http_req(const char *host, const char *path, const uint8_t *head, int
     if (c.sock < 0) return -1;
     char req[1300];
     int n = head || body
-        ? snprintf(req, sizeof(req), "POST %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U Eshop\r\nContent-Type: application/octet-stream\r\n"
+        ? snprintf(req, sizeof(req), "POST %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U eShop\r\nContent-Type: application/octet-stream\r\n"
                    "Content-Length: %d\r\nConnection: close\r\n\r\n", path, host, headLen + bodyLen)
-        : snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U Eshop\r\nConnection: close\r\n\r\n", path, host);
+        : snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U eShop\r\nConnection: close\r\n\r\n", path, host);
     int res = n > 0 && n < (int) sizeof(req) ? 0 : -3, got = 0;
     const uint8_t *parts[3] = {(const uint8_t *) req, head, body};
     int lens[3] = {n, head ? headLen : 0, body ? bodyLen : 0};
@@ -264,7 +264,7 @@ static int open_tls(Tls **out, Conn *c, const char *host, KeepGoing keep, int *d
     mbedtls_ctr_drbg_init(&t->drbg);
     mbedtls_ssl_config_init(&t->conf);
     mbedtls_ssl_init(&t->ssl);
-    int r = mbedtls_ctr_drbg_seed(&t->drbg, mbedtls_entropy_func, &t->ent, (const unsigned char *) "The Wii U Eshop", 7);
+    int r = mbedtls_ctr_drbg_seed(&t->drbg, mbedtls_entropy_func, &t->ent, (const unsigned char *) "The Wii U eShop", 7);
     if (r == 0)
         r = mbedtls_ssl_config_defaults(&t->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     if (r == 0) {
@@ -394,9 +394,9 @@ int https_download_file_sink(const char *host, const char *path, uint32_t resume
                 break;
             }
             int reqLen = resumeFrom > 0
-                ? snprintf(request, REQ_CAP, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U Eshop\r\nRange: bytes=%u-\r\nConnection: close\r\n\r\n",
+                ? snprintf(request, REQ_CAP, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U eShop\r\nRange: bytes=%u-\r\nConnection: close\r\n\r\n",
                            curPath, curHost, (unsigned) resumeFrom)
-                : snprintf(request, REQ_CAP, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U Eshop\r\nConnection: close\r\n\r\n", curPath, curHost);
+                : snprintf(request, REQ_CAP, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: The Wii U eShop\r\nConnection: close\r\n\r\n", curPath, curHost);
             if (reqLen <= 0 || reqLen >= REQ_CAP) {
                 close_tls(t, &c);
                 result = HTTPS_FILE_REQUEST;

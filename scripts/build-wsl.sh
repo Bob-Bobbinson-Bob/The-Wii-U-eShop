@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build The Wii U Eshop plugin with the devkitPro toolchain installed in WSL.
+# Build The Wii U eShop plugin with the devkitPro toolchain installed in WSL.
 # Usage (from PowerShell):  wsl -d Ubuntu -- bash /mnt/e/Documentos/wiiu-eshop/scripts/build-wsl.sh
 set -e
 source /etc/profile.d/devkitpro.sh

@@ -56,7 +56,7 @@
 WUPS_PLUGIN_NAME("DM tracer");
 WUPS_PLUGIN_DESCRIPTION("Phase 2 diagnostic tracer for Download Management");
 WUPS_PLUGIN_VERSION("v1.1");
-WUPS_PLUGIN_AUTHOR("The Wii U Eshop research");
+WUPS_PLUGIN_AUTHOR("The Wii U eShop research");
 WUPS_PLUGIN_LICENSE("GPL-3.0");
 
 WUPS_USE_WUT_DEVOPTAB();
@@ -64,7 +64,7 @@ WUPS_USE_WUT_DEVOPTAB();
 // ---------------------------------------------------------------------------
 // Process slots
 //
-// The plugin's memory is shared by all processes (the same way The Wii U Eshop shares
+// The plugin's memory is shared by all processes (the same way The Wii U eShop shares
 // data between the Wii U Menu and the eShop). Each process appends its lines
 // to its own slot here; only the Menu process writes the SD card. The slots
 // are plain arrays in BSS: no heap allocation, no FS client, no pointers into

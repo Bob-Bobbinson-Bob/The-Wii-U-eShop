@@ -15,18 +15,24 @@
   var REGION = "US", LANG = "en";
 
   // the store front-end's original runtime is served from /ninja/store/. The compatibility
-  // metadata made from The Wii U Eshop catalogue is in meta/ beside it.
+  // metadata made from The Wii U eShop catalogue is in meta/ beside it.
   var SITE_BASE = location.pathname.replace(/[^\/]*$/, "");
   var DATA_BASE = SITE_BASE + "meta/";
   var ON_CONSOLE = typeof window.wiiuBrowser !== "undefined";
 
-  // Bridge to The Wii U Eshop host page (catalogue, wish list, balance, downloads).
+  // Bridge to The Wii U eShop host page (catalogue, wish list, balance, downloads).
   function bridge() {
     try { return (window.parent && window.parent !== window && window.parent.WIIUESHOP_STORE) || null; }
     catch (e) { return null; }
   }
   function cdnText(text) { return text; }
   function img(url) { return url || url; }
+  // Title-page banner and screenshots come from the local /title-art/ route.
+  function titleArt(url) {
+    url = String(url || "");
+    var m = /^https?:\/\/kanzashi-wup\.cdn\.nintendo\.net\/i\/([0-9a-f]{64}\.(?:jpg|png))$/i.exec(url);
+    return m ? "/title-art/" + m[1].toLowerCase() : url;
+  }
   // A section/tile picture: "banners/..." is served from the store front-end's banners folder.
   function dataPic(p) { return /^banners\//.test(p) ? SITE_BASE + p : img(p); }
 
@@ -66,7 +72,7 @@
   }
 
   // ---------- catalog index ----------
-  // Built at runtime from the real The Wii U Eshop catalogue (host bridge) and the archived
+  // Built at runtime from the real The Wii U eShop catalogue (host bridge) and the archived
   // store metadata (meta/index.json in the host). Only catalogue titles are shown.
   var INDEX = null, byId = {}, byItem = {};
   function hashId(id) {
@@ -133,7 +139,7 @@
   }
   function find(id) { index(); return byId[Number(id)] || null; }
   function findItem(itemId) { index(); return byItem[itemId] || null; }
-  // eShop ID (ns_uid) <-> Wii U title ID, built from The Wii U Eshop catalogue entries.
+  // eShop ID (ns_uid) <-> Wii U title ID, built from The Wii U eShop catalogue entries.
   function titleIds() {
     var list = index(), byN = {}, byT = {};
     for (var i = 0; i < list.length; i++) {
@@ -196,7 +202,7 @@
     var sh = load("d/" + pad2(hashId(t.item)) + ".json") || {};
     var d = sh[t.item] || {};
     var shots = (d.shots || []).map(function (u) {
-      return { image_url: [{ type: "upper", value: u }] };
+      return { image_url: [{ type: "upper", value: titleArt(u) }] };
     });
     var genreNames = String(t.display_genre || "").split(/\s*\/\s*/).filter(Boolean);
     var langs = String(t.langs || "").split(/,\s*/).filter(Boolean).map(function (n) { return { name: n }; });
@@ -210,10 +216,10 @@
       eshop_sales: true, retail_sales: false, web_sales: true, public: true,
       demo_available: false, aoc_available: false, in_app_purchase: false, "new": false,
       star_rating_info: t.star_rating_info, icon_url: t.icon_url || "",
-      banner_url: d.banner || t.banner_url || "",
+      banner_url: titleArt(d.banner || t.banner_url || ""),
       description: d.d || "", copyright: { text: d.copy || "" },
       screenshots: { screenshot: shots },
-      top_image: { type: "screenshot", url: d.top || ((d.shots || [])[0] || "") },
+      top_image: { type: "screenshot", url: titleArt(d.top || ((d.shots || [])[0] || "")) },
       number_of_players: t.players || "",
       languages: { language: langs },
       web_sites: d.web ? { web_site: [{ name: d.webname || d.web, url: d.web }] } : { web_site: [] },
@@ -310,7 +316,7 @@
     return { title_id: t.id, eshop_sales_status: t.eshop_sales ? "sales_termination" : "onsale", price: {} };
   }
 
-  // ---------- wish list (The Wii U Eshop's own wish list, through the host bridge) ----------
+  // ---------- wish list (The Wii U eShop's own wish list, through the host bridge) ----------
   function wishIds() {
     var b = bridge();
     if (!b || !b.wishlistNsuids) return [];
@@ -341,7 +347,7 @@
     var pid = null, b = bridge();
     if (b && b.pid) { try { pid = b.pid(); } catch (e) { pid = null; } }
     var cfg = {
-      pid: pid ? Number(pid) : 1000000001, account_id: (b && b.user && b.user()) || "The Wii U Eshop", id: 1,
+      pid: pid ? Number(pid) : 1000000001, account_id: (b && b.user && b.user()) || "The Wii U eShop", id: 1,
       country: REGION, saved_lang: LANG,
       shop_account_initialized: true, age: 30,
       owned_titles_modified: 0, shared_titles_last_modified: 0, owned_wii_titles_last_modified: 0, wishlist_last_modified: 0,

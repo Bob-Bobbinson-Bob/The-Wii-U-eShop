@@ -59,7 +59,7 @@ def download(name):
         return name, "cached"
 
     request = urllib.request.Request(CDN + name, headers={
-        "User-Agent": "The Wii U Eshop archived video thumbnail catalog",
+        "User-Agent": "The Wii U eShop archived video thumbnail catalog",
         "Accept": "image/jpeg",
         "Accept-Encoding": "identity",
     })

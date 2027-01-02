@@ -178,7 +178,7 @@ def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     for region, items in regions.items():
         doc = {
-            "title": "The Wii U Eshop",
+            "title": "The Wii U eShop",
             # Same site id as the default store, so reviews and star ratings use the shared
             # reviews service (through the plugin's /grev/ proxy) instead of a store server.
             "site": "eshop-u.surge.sh",
